@@ -158,17 +158,6 @@ describe("Worker response retries", () => {
       throw error;
     });
 
-    it("does not mistake NOT_FOUND from metadata generation for a lost delivery token", async () => {
-      const metadataGenerator = jest.fn().mockRejectedValue(grpcError(grpc.status.NOT_FOUND));
-      worker = new TaskHubGrpcWorker({ logger, metadataGenerator, reconnectOnUnconfirmedAbandonment: true });
-      worker.addNamedActivity("answer", () => 42);
-      const complete = jest.spyOn(stub, "completeActivityTask");
-      const abandon = jest.spyOn(stub, "abandonTaskActivityWorkItem");
-      await expect(worker["_executeActivity"](activityRequest(), "token", stub)).resolves.toBe("abandonmentUnconfirmed");
-      expect(metadataGenerator).toHaveBeenCalledTimes(2);
-      expect(complete).not.toHaveBeenCalled();
-      expect(abandon).not.toHaveBeenCalled();
-    });
     const delivery = worker["_deliverResponse"](method, new pb.ActivityResponse());
     const rejected = expect(delivery).rejects.toBe(error);
     await jest.runAllTimersAsync();
@@ -178,6 +167,18 @@ describe("Worker response retries", () => {
     );
     expect(method).toHaveBeenCalledTimes(10);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("does not mistake NOT_FOUND from metadata generation for a lost delivery token", async () => {
+    const metadataGenerator = jest.fn().mockRejectedValue(grpcError(grpc.status.NOT_FOUND));
+    worker = new TaskHubGrpcWorker({ logger, metadataGenerator, reconnectOnUnconfirmedAbandonment: true });
+    worker.addNamedActivity("answer", () => 42);
+    const complete = jest.spyOn(stub, "completeActivityTask");
+    const abandon = jest.spyOn(stub, "abandonTaskActivityWorkItem");
+    await expect(worker["_executeActivity"](activityRequest(), "token", stub)).resolves.toBe("abandonmentUnconfirmed");
+    expect(metadataGenerator).toHaveBeenCalledTimes(2);
+    expect(complete).not.toHaveBeenCalled();
+    expect(abandon).not.toHaveBeenCalled();
   });
 
   it.each(["delay", "RPC", "metadata"] as const)(
