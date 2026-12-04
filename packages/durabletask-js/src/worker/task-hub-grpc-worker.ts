@@ -66,6 +66,12 @@ type SettlementResult = "settled" | "ownershipLost" | "completionFailed" | "aban
 
 class WorkItemOwnershipLost extends Error {}
 
+function classifySettlementError(error: grpc.ServiceError): Error {
+  return error.code === grpc.status.NOT_FOUND
+    ? new WorkItemOwnershipLost("The worker no longer owns this delivery.", { cause: error })
+    : error;
+}
+
 /**
  * Options for creating a TaskHubGrpcWorker.
  */
@@ -515,7 +521,7 @@ export class TaskHubGrpcWorker {
   async internalRunWorker(initialClient: GrpcClient, signal?: AbortSignal): Promise<void> {
     let client = initialClient;
     let consecutiveChannelFailures = 0;
-    const settlementBackoff = new ExponentialBackoff({ jitterStrategy: "full" });
+    let settlementBackoff: ExponentialBackoff | undefined;
 
     while (!signal?.aborted && !this._stopWorker) {
       let channelLikelyPoisoned = false;
@@ -550,7 +556,9 @@ export class TaskHubGrpcWorker {
             consecutiveChannelFailures = 0;
             this._backoff.reset();
           },
-          () => settlementBackoff.reset(),
+          () => {
+            settlementBackoff = undefined;
+          },
         );
         if (result.outcome === "shutdown") {
           return;
@@ -559,7 +567,7 @@ export class TaskHubGrpcWorker {
         if (result.outcome === "silentDisconnect") {
           WorkerLogs.streamTimeout(this._logger, this._silentDisconnectTimeoutMs);
         } else if (result.outcome === "abandonmentUnconfirmed") {
-          backoff = settlementBackoff;
+          backoff = settlementBackoff ??= new ExponentialBackoff({ jitterStrategy: "full" });
         } else {
           WorkerLogs.streamEnded(this._logger);
         }
@@ -729,6 +737,24 @@ export class TaskHubGrpcWorker {
       };
 
       const reconnect = () => finish({ outcome: "abandonmentUnconfirmed", firstMessageObserved }, undefined, true);
+      const onHandlerFinished = (result: SettlementResult) => {
+        if (streamTerminated) return;
+        activeHandlers--;
+        if (result === "settled") onSettled();
+        if (result === "abandonmentUnconfirmed" && drainTimer === undefined) {
+          WorkerLogs.drainingAfterAbandonmentFailure(this._logger);
+          if (activeHandlers === 0) {
+            reconnect();
+            return;
+          }
+          // Node delivers data synchronously: after pause(), every dispatched item is already counted.
+          stream.pause();
+          clearSilentDisconnectTimer();
+          drainTimer = setTimeout(reconnect, SETTLEMENT_DRAIN_TIMEOUT_MS);
+          drainTimer.unref();
+        }
+        if (drainTimer !== undefined && activeHandlers === 0) reconnect();
+      };
       stream.on("data", (workItem: pb.WorkItem) => {
         if (streamTerminated || drainTimer !== undefined || signal?.aborted || this._stopWorker) {
           return;
@@ -741,20 +767,7 @@ export class TaskHubGrpcWorker {
         const handler = this._dispatchWorkItem(workItem, stub);
         if (handler && this._reconnectOnUnconfirmedAbandonment) {
           activeHandlers++;
-          void handler.then((result) => {
-            if (streamTerminated) return;
-            activeHandlers--;
-            if (result === "settled") onSettled();
-            if (result === "abandonmentUnconfirmed" && drainTimer === undefined) {
-              // Node delivers data synchronously: after pause(), every dispatched item is already counted.
-              stream.pause();
-              clearSilentDisconnectTimer();
-              drainTimer = setTimeout(reconnect, SETTLEMENT_DRAIN_TIMEOUT_MS);
-              drainTimer.unref();
-              WorkerLogs.drainingAfterAbandonmentFailure(this._logger);
-            }
-            if (drainTimer !== undefined && activeHandlers === 0) reconnect();
-          });
+          void handler.then(onHandlerFinished);
         }
       });
       stream.on("end", () => {
@@ -1089,41 +1102,34 @@ export class TaskHubGrpcWorker {
     request: TReq,
     signal?: AbortSignal,
   ): Promise<TRes> {
-    const backoff = new ExponentialBackoff({
-      initialDelayMs: 200,
-      maxDelayMs: 15000,
-      maxAttempts: 9, // Ten SDK sends; configured gRPC transport retries still apply to each send.
-      jitterStrategy: "positive",
-      jitterFactor: 0.2,
-    });
+    let backoff: ExponentialBackoff | undefined;
     for (;;) {
-      let ownershipLost = false;
       try {
         return await callWithMetadata<TReq, TRes>(
-          (req, metadata, callback) =>
-            method(req, metadata, (error, response) => {
-              ownershipLost = error?.code === grpc.status.NOT_FOUND;
-              callback(error, response);
-            }),
+          method,
           request,
           this._metadataGenerator,
           signal,
+          classifySettlementError,
         );
       } catch (error) {
         const status = error instanceof Error ? this._getGrpcStatus(error) : undefined;
-        // A metadata generator can also fail with NOT_FOUND; only the settlement RPC knows the token.
-        if (ownershipLost) {
-          throw new WorkItemOwnershipLost("The worker no longer owns this delivery.", { cause: error });
-        }
         if (
-          !backoff.canRetry() ||
-          (status !== grpc.status.UNAVAILABLE &&
-            status !== grpc.status.UNKNOWN &&
-            status !== grpc.status.DEADLINE_EXCEEDED &&
-            status !== grpc.status.INTERNAL)
+          status !== grpc.status.UNAVAILABLE &&
+          status !== grpc.status.UNKNOWN &&
+          status !== grpc.status.DEADLINE_EXCEEDED &&
+          status !== grpc.status.INTERNAL
         ) {
           throw error;
         }
+        backoff ??= new ExponentialBackoff({
+          initialDelayMs: 200,
+          maxDelayMs: 15000,
+          maxAttempts: 9, // Ten SDK sends; configured gRPC transport retries still apply to each send.
+          jitterStrategy: "positive",
+          jitterFactor: 0.2,
+        });
+        if (!backoff.canRetry()) throw error;
         await backoff.wait(signal);
       }
     }

@@ -217,6 +217,10 @@ Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedA
 is set to `true`. Opt in only if disconnect releases outstanding deliveries and stale
 completion tokens are rejected.
 
+Workers can be upgraded independently; only upgraded workers recover their own streams.
+See [rolling out AzureManaged worker recovery](packages/durabletask-js-azuremanaged/README.md#rolling-out-worker-stream-recovery)
+for the package upgrade order and opt-out.
+
 `stop()` cancels all response RPCs, including the initial send, and retry backoff using
 the worker run's signal captured when the work item was dispatched. This applies equally
 to inline and streamed orchestrations, activities, entities, and version-failure/rejection

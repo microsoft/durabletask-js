@@ -53,6 +53,19 @@ const worker = createAzureManagedWorkerBuilder("https://myservice.durabletask.io
 await worker.start();
 ```
 
+### Rolling out worker stream recovery
+
+Upgrade core first, then AzureManaged. An older builder still works with the new core but
+does not enable recovery. The updated builder enables it by default. You can keep legacy behavior
+for a rollout or rollback with `builder.reconnectOnUnconfirmedAbandonment(false)` before `build()`.
+
+Old and new workers can share a task hub: recovery changes neither work-item messages nor
+orchestration history. A new worker can release only its own stream's outstanding work; any
+eligible worker can receive the redelivery. A stuck delivery on an old worker is not rescued
+by upgrading a different worker. Recovery waits up to 30 seconds for other handlers before
+disconnecting; a slow activity can still be running when another worker starts its redelivery.
+Make activity side effects idempotent. No extra RPC is sent on a successful completion.
+
 ### Large payloads
 
 Both builders support `.useExternalizedPayloads({ store, thresholdBytes?, maxPayloadBytes? })`.

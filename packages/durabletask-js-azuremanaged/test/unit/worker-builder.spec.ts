@@ -187,14 +187,21 @@ describe("DurableTaskAzureManagedWorkerBuilder", () => {
   });
 
   describe("channelRecreateFailureThreshold", () => {
-    it("forwards the configured threshold and enables DTS abandonment recovery", () => {
+    it("forwards the configured threshold to the core worker", () => {
       const builder = new DurableTaskAzureManagedWorkerBuilder().endpoint(ENDPOINT, TASKHUB, null);
 
       expect(builder.channelRecreateFailureThreshold(3)).toBe(builder);
       const worker = builder.build();
 
       expect((worker as any)._channelRecreateFailureThreshold).toBe(3);
-      expect(worker["_reconnectOnUnconfirmedAbandonment"]).toBe(true);
     });
+  });
+
+  it("enables abandonment recovery by default and lets a deployment opt out", () => {
+    const builder = createAzureManagedWorkerBuilder(ENDPOINT, TASKHUB, null);
+    const defaultWorker = builder.build();
+    const optedOutWorker = builder.reconnectOnUnconfirmedAbandonment(false).build();
+    expect(defaultWorker["_reconnectOnUnconfirmedAbandonment"]).toBe(true);
+    expect(optedOutWorker["_reconnectOnUnconfirmedAbandonment"]).toBe(false);
   });
 });
