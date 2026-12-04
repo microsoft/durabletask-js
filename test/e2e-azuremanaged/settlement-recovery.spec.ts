@@ -33,7 +33,7 @@ it("DTS releases an unsettled activity on disconnect and fences its old completi
     });
     return "fresh";
   };
-  const flow: TOrchestrator = function* settlementRecoveryFlow(ctx) {
+  const flow: TOrchestrator = async function* settlementRecoveryFlow(ctx) {
     const result: string = yield ctx.callActivity(activity);
     return result;
   };
