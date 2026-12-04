@@ -157,6 +157,18 @@ describe("Worker response retries", () => {
       attempts.push(Date.now());
       throw error;
     });
+
+    it("does not mistake NOT_FOUND from metadata generation for a lost delivery token", async () => {
+      const metadataGenerator = jest.fn().mockRejectedValue(grpcError(grpc.status.NOT_FOUND));
+      worker = new TaskHubGrpcWorker({ logger, metadataGenerator, reconnectOnUnconfirmedAbandonment: true });
+      worker.addNamedActivity("answer", () => 42);
+      const complete = jest.spyOn(stub, "completeActivityTask");
+      const abandon = jest.spyOn(stub, "abandonTaskActivityWorkItem");
+      await expect(worker["_executeActivity"](activityRequest(), "token", stub)).resolves.toBe("abandonmentUnconfirmed");
+      expect(metadataGenerator).toHaveBeenCalledTimes(2);
+      expect(complete).not.toHaveBeenCalled();
+      expect(abandon).not.toHaveBeenCalled();
+    });
     const delivery = worker["_deliverResponse"](method, new pb.ActivityResponse());
     const rejected = expect(delivery).rejects.toBe(error);
     await jest.runAllTimersAsync();
@@ -578,6 +590,7 @@ describe("Worker response retries", () => {
         worker = new TaskHubGrpcWorker({
           payloads: { store },
           logger,
+          reconnectOnUnconfirmedAbandonment: true,
           versioning: {
             version: "2",
             matchStrategy: VersionMatchStrategy.Strict,
@@ -601,7 +614,7 @@ describe("Worker response retries", () => {
               return unaryCall();
             },
           );
-        worker["_dispatchWorkItem"](
+        const result = worker["_dispatchWorkItem"](
           new pb.WorkItem()
             .setCompletiontoken("version-token")
             .setOrchestratorrequest(
@@ -615,7 +628,7 @@ describe("Worker response retries", () => {
           stub,
         );
         await jest.runAllTimersAsync();
-        await Promise.all(worker["_pendingWorkItems"]);
+        await expect(result).resolves.toBe(status === undefined ? "settled" : "abandonmentUnconfirmed");
         expect(reject).toHaveBeenCalledTimes(1);
         expect(reject.mock.calls[0][0].getCompletiontoken()).toBe("version-token");
         expect(abandon).not.toHaveBeenCalled();

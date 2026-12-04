@@ -345,6 +345,7 @@ export class DurableTaskAzureManagedWorkerBuilder {
       shutdownTimeoutMs: this._shutdownTimeoutMs,
       silentDisconnectTimeoutMs: this._silentDisconnectTimeoutMs,
       channelRecreateFailureThreshold: this._channelRecreateFailureThreshold,
+      reconnectOnUnconfirmedAbandonment: true,
       versioning: this._versioning,
       workItemFilters: this._workItemFilters,
       payloads: this._payloads,

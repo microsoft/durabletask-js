@@ -49,6 +49,8 @@
 
 ### Fixes
 
+- Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
+  be confirmed, drain and reconnect only the affected work-item stream.
 - Scope reserved payload-cleanup version exemptions and filters to their task kind, preserving
   customer tasks with reserved names in another category and their configured versions.
 - Validate malformed v2 cleanup tokens before store I/O; use `InvalidPayloadTokenError` for

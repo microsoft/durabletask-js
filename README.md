@@ -207,6 +207,16 @@ cap before adding 0-20% jitter. Permanent errors and exhausted attempts use the 
 error logs. Configured gRPC transport retries remain enabled, so ten SDK sends can involve
 more than ten network attempts.
 
+Workers built with the AzureManaged builder try to abandon the delivery if completion fails. If
+abandonment also fails, health pings alone cannot release the delivery: the worker pauses
+that stream, waits up to 30 seconds for its other handlers, then disconnects so the Scheduler
+can redeliver outstanding work. Successful abandonment or `NOT_FOUND` (ownership already
+lost) does not trigger a reconnect. The worker does not rerun work locally or cancel a
+long-running activity during recovery; after the deadline, it can overlap a redelivery.
+Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedAbandonment`
+is set to `true`. Opt in only if disconnect releases outstanding deliveries and stale
+completion tokens are rejected.
+
 `stop()` cancels all response RPCs, including the initial send, and retry backoff using
 the worker run's signal captured when the work item was dispatched. This applies equally
 to inline and streamed orchestrations, activities, entities, and version-failure/rejection
