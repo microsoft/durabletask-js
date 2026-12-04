@@ -32,6 +32,7 @@ export class DurableTaskAzureManagedWorkerBuilder {
   private _shutdownTimeoutMs?: number;
   private _silentDisconnectTimeoutMs?: number;
   private _channelRecreateFailureThreshold?: number;
+  private _reconnectOnUnconfirmedAbandonment = true;
   private _versioning?: VersioningOptions;
   private _workItemFilters?: WorkItemFilters | "auto";
   private _payloads?: PayloadStorageOptions;
@@ -280,6 +281,12 @@ export class DurableTaskAzureManagedWorkerBuilder {
     return this;
   }
 
+  /** Drain and reconnect the affected stream after unconfirmed abandonment. Defaults to true for DTS. */
+  reconnectOnUnconfirmedAbandonment(enabled: boolean): DurableTaskAzureManagedWorkerBuilder {
+    this._reconnectOnUnconfirmedAbandonment = enabled;
+    return this;
+  }
+
   /**
    * Configures versioning options for the worker.
    * This allows filtering orchestrations by version using different match strategies.
@@ -345,6 +352,7 @@ export class DurableTaskAzureManagedWorkerBuilder {
       shutdownTimeoutMs: this._shutdownTimeoutMs,
       silentDisconnectTimeoutMs: this._silentDisconnectTimeoutMs,
       channelRecreateFailureThreshold: this._channelRecreateFailureThreshold,
+      reconnectOnUnconfirmedAbandonment: this._reconnectOnUnconfirmedAbandonment,
       versioning: this._versioning,
       workItemFilters: this._workItemFilters,
       payloads: this._payloads,

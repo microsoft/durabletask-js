@@ -80,6 +80,7 @@ const CATEGORY_ENTITIES = "Microsoft.DurableTask.Worker.Entities";
 /** @internal */ export const EVENT_STREAM_TIMEOUT = 738;
 /** @internal */ export const EVENT_CHANNEL_RECREATING = 739;
 /** @internal */ export const EVENT_CHANNEL_RECREATED = 740;
+/** @internal */ export const EVENT_STREAM_ABANDONMENT_UNCONFIRMED = 741;
 
 // ── Entity-specific Event IDs (800+ range) ──────────────────────────────────
 
@@ -242,6 +243,13 @@ export function streamEnded(logger: Logger): void {
     eventId: EVENT_STREAM_ENDED,
     category: CATEGORY_WORKER,
   }, "Stream ended");
+}
+
+export function drainingAfterAbandonmentFailure(logger: Logger): void {
+  emitLog(logger, "warn", {
+    eventId: EVENT_STREAM_ABANDONMENT_UNCONFIRMED,
+    category: CATEGORY_WORKER,
+  }, "Could not confirm work-item abandonment. Draining the affected stream before reconnecting.");
 }
 
 export function streamTimeout(logger: Logger, timeoutMs: number): void {

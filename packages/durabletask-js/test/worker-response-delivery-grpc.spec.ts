@@ -35,7 +35,14 @@ describe("Worker response retries over gRPC", () => {
     }
   });
 
-  async function start(completeActivityTask: stubs.ITaskHubSidecarServiceServer["completeActivityTask"]) {
+  async function start(
+    completeActivityTask: stubs.ITaskHubSidecarServiceServer["completeActivityTask"],
+    options: {
+      reconnectOnUnconfirmedAbandonment?: boolean;
+      abandonTaskActivityWorkItem?: stubs.ITaskHubSidecarServiceServer["abandonTaskActivityWorkItem"];
+      onStream?: (stream: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>) => void;
+    } = {},
+  ) {
     const firstStream = deferred<grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>>();
     server.addService(stubs.TaskHubSidecarServiceService, {
       hello: (_call: grpc.ServerUnaryCall<Empty, Empty>, callback: grpc.sendUnaryData<Empty>) =>
@@ -44,8 +51,10 @@ describe("Worker response retries over gRPC", () => {
         call.once("cancelled", () => call.end());
         call.write(new pb.WorkItem().setHealthping(new pb.HealthPing()));
         firstStream.resolve(call);
+        options.onStream?.(call);
       },
       completeActivityTask,
+      ...(options.abandonTaskActivityWorkItem && { abandonTaskActivityWorkItem: options.abandonTaskActivityWorkItem }),
     });
     const port = await new Promise<number>((resolve, reject) => {
       server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, boundPort) =>
@@ -56,6 +65,7 @@ describe("Worker response retries over gRPC", () => {
       hostAddress: `127.0.0.1:${port}`,
       logger,
       shutdownTimeoutMs: 100,
+      reconnectOnUnconfirmedAbandonment: options.reconnectOnUnconfirmedAbandonment,
       options: {
         "grpc.enable_retries": 1,
         "grpc.service_config": JSON.stringify({
@@ -163,7 +173,7 @@ describe("Worker response retries over gRPC", () => {
     expect(worker["_pendingWorkItems"].size).toBe(0);
   });
 
-  it("bounds SDK sends to ten without overriding configured transport retries", async () => {
+  function shortenResponseBackoff() {
     const wait = ExponentialBackoff.prototype.wait;
     jest.spyOn(ExponentialBackoff.prototype, "wait").mockImplementation(function (
       this: ExponentialBackoff,
@@ -174,6 +184,90 @@ describe("Worker response retries over gRPC", () => {
       if (this["_initialDelayMs"] === 200) this["_currentDelayMs"] = 1;
       return wait.call(this, signal, onDelay);
     });
+  }
+
+  it("redelivers on a fresh stream after pings outlive completion and abandonment retries", async () => {
+    shortenResponseBackoff();
+    const released = deferred();
+    const finished = deferred<pb.ActivityResponse>();
+    const completions: string[] = [];
+    const abandons: string[] = [];
+    let streams = 0;
+    const first = await start(
+      (call, callback) => {
+        completions.push(call.request.getCompletiontoken());
+        if (call.request.getCompletiontoken() === "answer-token") {
+          callback({ code: grpc.status.UNAVAILABLE, message: "completion unavailable" });
+        } else {
+          callback(null, new pb.CompleteTaskResponse());
+          finished.resolve(call.request);
+        }
+      },
+      {
+        reconnectOnUnconfirmedAbandonment: true,
+        abandonTaskActivityWorkItem: (call, callback) => {
+          abandons.push(call.request.getCompletiontoken());
+          first.write(new pb.WorkItem().setHealthping(new pb.HealthPing()));
+          callback({ code: grpc.status.UNAVAILABLE, message: "abandonment unavailable" });
+        },
+        onStream: (stream) => {
+          if (++streams === 1) stream.once("cancelled", released.resolve);
+          else void released.promise.then(() => stream.write(workItem().setCompletiontoken("redelivery-token")));
+        },
+      },
+    );
+    first.write(workItem());
+    const response = await withTimeout(finished.promise, 5000);
+    expect(streams).toBe(2);
+    expect(completions).toEqual([...Array(10).fill("answer-token"), "redelivery-token"]);
+    expect(abandons).toEqual(Array(10).fill("answer-token"));
+    expect(response.getResult()?.getValue()).toBe("42");
+    expect(activity).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["default backend", undefined, grpc.status.PERMISSION_DENIED, undefined],
+    ["lost completion token", true, grpc.status.NOT_FOUND, undefined],
+    ["confirmed abandon", true, grpc.status.PERMISSION_DENIED, grpc.status.OK],
+    ["lost abandonment token", true, grpc.status.PERMISSION_DENIED, grpc.status.NOT_FOUND],
+  ] as const)("keeps handling work on the original stream: %s", async (_label, recovery, completion, abandon) => {
+    const failed = deferred();
+    const finished = deferred();
+    let streams = 0;
+    const abandons: string[] = [];
+    const first = await start(
+      (call, callback) => {
+        if (call.request.getCompletiontoken() === "answer-token") {
+          callback({ code: completion, message: "completion rejected" });
+          failed.resolve();
+        } else {
+          callback(null, new pb.CompleteTaskResponse());
+          finished.resolve();
+        }
+      },
+      {
+        reconnectOnUnconfirmedAbandonment: recovery,
+        onStream: () => streams++,
+        abandonTaskActivityWorkItem: (call, callback) => {
+          abandons.push(call.request.getCompletiontoken());
+          callback(
+            abandon === grpc.status.OK ? null : { code: abandon ?? grpc.status.INTERNAL },
+            new pb.AbandonActivityTaskResponse(),
+          );
+        },
+      },
+    );
+    first.write(workItem());
+    await withTimeout(failed.promise, 5000);
+    await withTimeout(Promise.all(worker["_pendingWorkItems"]), 5000);
+    first.write(workItem().setCompletiontoken("unrelated-token"));
+    await withTimeout(finished.promise, 5000);
+    expect(streams).toBe(1);
+    expect(abandons).toEqual(abandon === undefined ? [] : ["answer-token"]);
+  });
+
+  it("bounds SDK sends to ten without overriding configured transport retries", async () => {
+    shortenResponseBackoff();
     const attempts: grpc.MetadataValue[][] = [];
     const failed = deferred();
     logger.error.mockImplementation(() => failed.resolve());

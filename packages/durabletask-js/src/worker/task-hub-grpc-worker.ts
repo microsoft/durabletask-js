@@ -55,11 +55,22 @@ const DEFERRED_STUB_CLOSE_DELAY_MS = 30000;
 const MAX_TIMER_DELAY_MS = 2_147_483_646;
 const MAX_PROTOCOL_CONCURRENCY = 2_147_483_647;
 const HELLO_TIMEOUT_MS = 30000;
+const SETTLEMENT_DRAIN_TIMEOUT_MS = 30000;
 
 type WorkItemStreamResult = {
-  outcome: "shutdown" | "silentDisconnect" | "gracefulDrain";
+  outcome: "shutdown" | "silentDisconnect" | "gracefulDrain" | "abandonmentUnconfirmed";
   firstMessageObserved: boolean;
 };
+
+type SettlementResult = "settled" | "ownershipLost" | "completionFailed" | "abandonmentUnconfirmed" | "notSent";
+
+class WorkItemOwnershipLost extends Error {}
+
+function classifySettlementError(error: grpc.ServiceError): Error {
+  return error.code === grpc.status.NOT_FOUND
+    ? new WorkItemOwnershipLost("The worker no longer owns this delivery.", { cause: error })
+    : error;
+}
 
 /**
  * Options for creating a TaskHubGrpcWorker.
@@ -103,6 +114,13 @@ export interface TaskHubGrpcWorkerOptions {
    * Defaults to 5. Non-positive values disable channel recreation. Must be a safe integer.
    */
   channelRecreateFailureThreshold?: number;
+  /**
+   * Abandon deliveries that cannot be completed, and reconnect their work-item stream if
+   * abandonment cannot be confirmed. Enable only for backends that release outstanding
+   * deliveries on disconnect and reject stale tokens. Enabled by the Azure-managed builder;
+   * otherwise defaults to false.
+   */
+  reconnectOnUnconfirmedAbandonment?: boolean;
   /** Version acceptance policy for orchestrations and activities, and the default child version. */
   versioning?: VersioningOptions;
   /**
@@ -131,7 +149,8 @@ export class TaskHubGrpcWorker {
   private _stopWorker: boolean;
   private _stub: stubs.TaskHubSidecarServiceClient | null;
   private _logger: Logger;
-  private _pendingWorkItems: Set<Promise<void>>;
+  private _pendingWorkItems: Set<Promise<SettlementResult>>;
+  private readonly _reconnectOnUnconfirmedAbandonment: boolean;
   private _historyCancellations: Set<() => void>;
   private _shutdownTimeoutMs: number;
   private _silentDisconnectTimeoutMs: number;
@@ -239,6 +258,8 @@ export class TaskHubGrpcWorker {
     this._stub = null;
     this._logger = resolvedLogger ?? new ConsoleLogger();
     this._pendingWorkItems = new Set();
+    this._reconnectOnUnconfirmedAbandonment =
+      typeof hostAddressOrOptions === "object" && hostAddressOrOptions?.reconnectOnUnconfirmedAbandonment === true;
     this._historyCancellations = new Set();
     this._shutdownTimeoutMs = resolvedShutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     const silentDisconnectTimeoutMs = resolvedSilentDisconnectTimeoutMs ?? DEFAULT_SILENT_DISCONNECT_TIMEOUT_MS;
@@ -500,11 +521,13 @@ export class TaskHubGrpcWorker {
   async internalRunWorker(initialClient: GrpcClient, signal?: AbortSignal): Promise<void> {
     let client = initialClient;
     let consecutiveChannelFailures = 0;
+    let settlementBackoff: ExponentialBackoff | undefined;
 
     while (!signal?.aborted && !this._stopWorker) {
       let channelLikelyPoisoned = false;
       let streamEstablished = false;
       let retryStream = false;
+      let backoff = this._backoff;
 
       try {
         await callWithMetadata(
@@ -525,16 +548,26 @@ export class TaskHubGrpcWorker {
         this._responseStream = stream;
         WorkerLogs.workerConnected(this._logger, this._hostAddress ?? "localhost:4001");
 
-        const result = await this._consumeWorkItemStream(stream, client.stub, signal, () => {
-          consecutiveChannelFailures = 0;
-          this._backoff.reset();
-        });
+        const result = await this._consumeWorkItemStream(
+          stream,
+          client.stub,
+          signal,
+          () => {
+            consecutiveChannelFailures = 0;
+            this._backoff.reset();
+          },
+          () => {
+            settlementBackoff = undefined;
+          },
+        );
         if (result.outcome === "shutdown") {
           return;
         }
 
         if (result.outcome === "silentDisconnect") {
           WorkerLogs.streamTimeout(this._logger, this._silentDisconnectTimeoutMs);
+        } else if (result.outcome === "abandonmentUnconfirmed") {
+          backoff = settlementBackoff ??= new ExponentialBackoff({ jitterStrategy: "full" });
         } else {
           WorkerLogs.streamEnded(this._logger);
         }
@@ -599,7 +632,7 @@ export class TaskHubGrpcWorker {
       }
 
       try {
-        await this._backoff.wait(signal, (delayMs) => {
+        await backoff.wait(signal, (delayMs) => {
           if (retryStream) {
             WorkerLogs.streamRetry(this._logger, delayMs);
           } else {
@@ -637,11 +670,14 @@ export class TaskHubGrpcWorker {
     stub: stubs.TaskHubSidecarServiceClient,
     signal: AbortSignal | undefined,
     onFirstMessage: () => void,
+    onSettled: () => void,
   ): Promise<WorkItemStreamResult> {
     return new Promise<WorkItemStreamResult>((resolve, reject) => {
       let silentDisconnectTimer: ReturnType<typeof setTimeout> | undefined;
       let streamTerminated = false;
       let firstMessageObserved = false;
+      let activeHandlers = 0;
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
       const clearSilentDisconnectTimer = () => {
         if (silentDisconnectTimer !== undefined) {
@@ -659,6 +695,7 @@ export class TaskHubGrpcWorker {
         }
         streamTerminated = true;
         clearSilentDisconnectTimer();
+        clearTimeout(drainTimer);
         signal?.removeEventListener("abort", onAbort);
         if (this._responseStream === stream) {
           this._responseStream = null;
@@ -699,8 +736,27 @@ export class TaskHubGrpcWorker {
         finish({ outcome: "shutdown", firstMessageObserved }, undefined, false);
       };
 
+      const reconnect = () => finish({ outcome: "abandonmentUnconfirmed", firstMessageObserved }, undefined, true);
+      const onHandlerFinished = (result: SettlementResult) => {
+        if (streamTerminated) return;
+        activeHandlers--;
+        if (result === "settled") onSettled();
+        if (result === "abandonmentUnconfirmed" && drainTimer === undefined) {
+          WorkerLogs.drainingAfterAbandonmentFailure(this._logger);
+          if (activeHandlers === 0) {
+            reconnect();
+            return;
+          }
+          // Node delivers data synchronously: after pause(), every dispatched item is already counted.
+          stream.pause();
+          clearSilentDisconnectTimer();
+          drainTimer = setTimeout(reconnect, SETTLEMENT_DRAIN_TIMEOUT_MS);
+          drainTimer.unref();
+        }
+        if (drainTimer !== undefined && activeHandlers === 0) reconnect();
+      };
       stream.on("data", (workItem: pb.WorkItem) => {
-        if (streamTerminated || signal?.aborted || this._stopWorker) {
+        if (streamTerminated || drainTimer !== undefined || signal?.aborted || this._stopWorker) {
           return;
         }
         armSilentDisconnectTimer();
@@ -708,10 +764,18 @@ export class TaskHubGrpcWorker {
           firstMessageObserved = true;
           onFirstMessage();
         }
-        this._dispatchWorkItem(workItem, stub);
+        const handler = this._dispatchWorkItem(workItem, stub);
+        if (handler && this._reconnectOnUnconfirmedAbandonment) {
+          activeHandlers++;
+          void handler.then(onHandlerFinished);
+        }
       });
       stream.on("end", () => {
-        finish({ outcome: "gracefulDrain", firstMessageObserved }, undefined, false);
+        finish(
+          { outcome: drainTimer ? "abandonmentUnconfirmed" : "gracefulDrain", firstMessageObserved },
+          undefined,
+          false,
+        );
       });
       stream.on("error", (err: Error) => {
         if (signal?.aborted || this._stopWorker) {
@@ -725,7 +789,10 @@ export class TaskHubGrpcWorker {
     });
   }
 
-  private _dispatchWorkItem(workItem: pb.WorkItem, stub: stubs.TaskHubSidecarServiceClient): void {
+  private _dispatchWorkItem(
+    workItem: pb.WorkItem,
+    stub: stubs.TaskHubSidecarServiceClient,
+  ): Promise<SettlementResult> | undefined {
     const completionToken = workItem.getCompletiontoken();
     if (workItem.hasOrchestratorrequest()) {
       WorkerLogs.workItemReceived(
@@ -733,18 +800,22 @@ export class TaskHubGrpcWorker {
         "Orchestrator Request",
         workItem.getOrchestratorrequest()?.getInstanceid(),
       );
-      this._executeOrchestrator(workItem.getOrchestratorrequest() as pb.OrchestratorRequest, completionToken, stub);
+      return this._executeOrchestrator(
+        workItem.getOrchestratorrequest() as pb.OrchestratorRequest,
+        completionToken,
+        stub,
+      );
     } else if (workItem.hasActivityrequest()) {
       WorkerLogs.workItemReceived(this._logger, "Activity Request");
-      this._executeActivity(workItem.getActivityrequest() as pb.ActivityRequest, completionToken, stub);
+      return this._executeActivity(workItem.getActivityrequest() as pb.ActivityRequest, completionToken, stub);
     } else if (workItem.hasEntityrequest()) {
       const entityRequest = workItem.getEntityrequest() as pb.EntityBatchRequest;
       WorkerLogs.entityRequestReceived(this._logger, entityRequest.getInstanceid(), "Entity Request");
-      this._executeEntity(entityRequest, completionToken, stub);
+      return this._executeEntity(entityRequest, completionToken, stub);
     } else if (workItem.hasEntityrequestv2()) {
       const entityRequestV2 = workItem.getEntityrequestv2() as pb.EntityRequest;
       WorkerLogs.entityRequestReceived(this._logger, entityRequestV2.getInstanceid(), "Entity Request V2");
-      this._executeEntityV2(entityRequestV2, completionToken, stub);
+      return this._executeEntityV2(entityRequestV2, completionToken, stub);
     } else if (!workItem.hasHealthping()) {
       WorkerLogs.unknownWorkItem(this._logger);
     }
@@ -984,28 +1055,46 @@ export class TaskHubGrpcWorker {
   }
 
   private _trackPendingWorkItem(
-    workPromise: Promise<void>,
+    workPromise: Promise<SettlementResult>,
     onError: (error: Error) => void,
     abandon: () => Promise<unknown>,
     signal?: AbortSignal,
-  ): void {
-    const handledPromise = workPromise
-      .catch(async (e: unknown) => {
-        const error = e instanceof Error ? e : new Error(String(e));
-        onError(error);
-        if (this._payloads && !signal?.aborted) {
-          try {
-            await abandon();
-          } catch (error: unknown) {
-            WorkerLogs.workerError(this._logger, error);
-          }
-        }
-      })
-      .finally(() => {
-        this._pendingWorkItems.delete(handledPromise);
-      });
+  ): Promise<SettlementResult> {
+    const handle = async (): Promise<SettlementResult> => {
+      try {
+        const result = await workPromise;
+        if (result !== "completionFailed" || !this._reconnectOnUnconfirmedAbandonment) return result;
+      } catch (error) {
+        onError(error instanceof Error ? error : new Error(String(error)));
+        if (!this._payloads && !this._reconnectOnUnconfirmedAbandonment) return "notSent";
+      }
+      if (signal?.aborted) return "notSent";
+      return this._settle(abandon, (error) => WorkerLogs.workerError(this._logger, error), "abandonmentUnconfirmed");
+    };
+    const handledPromise = handle().finally(() => {
+      this._pendingWorkItems.delete(handledPromise);
+    });
 
     this._pendingWorkItems.add(handledPromise);
+    return handledPromise;
+  }
+
+  private async _settle(
+    send: () => Promise<unknown>,
+    onError: (error: unknown) => void,
+    failure: "completionFailed" | "abandonmentUnconfirmed" = "completionFailed",
+  ): Promise<SettlementResult> {
+    try {
+      await send();
+      return "settled";
+    } catch (error) {
+      if (error instanceof WorkItemOwnershipLost) {
+        onError(error.cause);
+        return "ownershipLost";
+      }
+      onError(error);
+      return failure;
+    }
   }
 
   private async _deliverResponse<TReq, TRes>(
@@ -1013,27 +1102,34 @@ export class TaskHubGrpcWorker {
     request: TReq,
     signal?: AbortSignal,
   ): Promise<TRes> {
-    const backoff = new ExponentialBackoff({
-      initialDelayMs: 200,
-      maxDelayMs: 15000,
-      maxAttempts: 9, // Ten SDK sends; configured gRPC transport retries still apply to each send.
-      jitterStrategy: "positive",
-      jitterFactor: 0.2,
-    });
+    let backoff: ExponentialBackoff | undefined;
     for (;;) {
       try {
-        return await callWithMetadata(method, request, this._metadataGenerator, signal);
+        return await callWithMetadata<TReq, TRes>(
+          method,
+          request,
+          this._metadataGenerator,
+          signal,
+          classifySettlementError,
+        );
       } catch (error) {
         const status = error instanceof Error ? this._getGrpcStatus(error) : undefined;
         if (
-          !backoff.canRetry() ||
-          (status !== grpc.status.UNAVAILABLE &&
-            status !== grpc.status.UNKNOWN &&
-            status !== grpc.status.DEADLINE_EXCEEDED &&
-            status !== grpc.status.INTERNAL)
+          status !== grpc.status.UNAVAILABLE &&
+          status !== grpc.status.UNKNOWN &&
+          status !== grpc.status.DEADLINE_EXCEEDED &&
+          status !== grpc.status.INTERNAL
         ) {
           throw error;
         }
+        backoff ??= new ExponentialBackoff({
+          initialDelayMs: 200,
+          maxDelayMs: 15000,
+          maxAttempts: 9, // Ten SDK sends; configured gRPC transport retries still apply to each send.
+          jitterStrategy: "positive",
+          jitterFactor: 0.2,
+        });
+        if (!backoff.canRetry()) throw error;
         await backoff.wait(signal);
       }
     }
@@ -1046,10 +1142,10 @@ export class TaskHubGrpcWorker {
     req: pb.OrchestratorRequest,
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
-  ): void {
+  ): Promise<SettlementResult> {
     const retrySignal = this._abortController?.signal;
     const workPromise = this._executeOrchestratorInternal(req, completionToken, stub, retrySignal);
-    this._trackPendingWorkItem(
+    return this._trackPendingWorkItem(
       workPromise,
       (error) => WorkerLogs.executionError(this._logger, req.getInstanceid() || "(unknown)", error),
       () =>
@@ -1130,8 +1226,13 @@ export class TaskHubGrpcWorker {
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
     retrySignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<SettlementResult> {
     const instanceId = req.getInstanceid();
+    const complete = (response: pb.OrchestratorResponse) =>
+      this._settle(
+        () => this._deliverResponse(stub.completeOrchestratorTask.bind(stub), response, retrySignal),
+        (error) => WorkerLogs.completionError(this._logger, instanceId, error),
+      );
 
     if (this._payloads) await this._payloads.resolve(req, retrySignal);
 
@@ -1151,7 +1252,7 @@ export class TaskHubGrpcWorker {
         }
         req.setPasteventsList(pastEvents);
       } catch (e: unknown) {
-        if (retrySignal?.aborted) return;
+        if (retrySignal?.aborted) return "notSent";
         if (e instanceof PayloadHydrationError) throw e.cause;
         const error = e instanceof Error ? e : new Error(String(e));
         WorkerLogs.executionError(this._logger, instanceId, error);
@@ -1166,13 +1267,7 @@ export class TaskHubGrpcWorker {
             pbh.newFailureDetails(error),
           ),
         ]);
-        try {
-          await this._deliverResponse(stub.completeOrchestratorTask.bind(stub), res, retrySignal);
-        } catch (e: unknown) {
-          const error = e instanceof Error ? e : new Error(String(e));
-          WorkerLogs.completionError(this._logger, instanceId, error);
-        }
-        return;
+        return complete(res);
       }
     }
 
@@ -1215,13 +1310,7 @@ export class TaskHubGrpcWorker {
         res.setCompletiontoken(completionToken);
         res.setActionsList(actions);
 
-        try {
-          await this._deliverResponse(stub.completeOrchestratorTask.bind(stub), res, retrySignal);
-        } catch (e: unknown) {
-          const error = e instanceof Error ? e : new Error(String(e));
-          WorkerLogs.completionError(this._logger, instanceId, error);
-        }
-        return;
+        return complete(res);
       } else {
         // Reject the work item - explicitly abandon it so it can be picked up by another worker
         WorkerLogs.versionMismatchAbandon(
@@ -1231,15 +1320,12 @@ export class TaskHubGrpcWorker {
           versionCheckResult.errorMessage!,
         );
 
-        try {
-          const abandonRequest = new pb.AbandonOrchestrationTaskRequest();
-          abandonRequest.setCompletiontoken(completionToken);
-          await this._deliverResponse(stub.abandonTaskOrchestratorWorkItem.bind(stub), abandonRequest, retrySignal);
-        } catch (e: unknown) {
-          const error = e instanceof Error ? e : new Error(String(e));
-          WorkerLogs.completionError(this._logger, instanceId, error);
-        }
-        return;
+        const request = new pb.AbandonOrchestrationTaskRequest().setCompletiontoken(completionToken);
+        return this._settle(
+          () => this._deliverResponse(stub.abandonTaskOrchestratorWorkItem.bind(stub), request, retrySignal),
+          (error) => WorkerLogs.completionError(this._logger, instanceId, error),
+          "abandonmentUnconfirmed",
+        );
       }
     }
 
@@ -1362,12 +1448,7 @@ export class TaskHubGrpcWorker {
 
     // Storage failures must reach the queue boundary, not become failed business completions.
     if (this._payloads) await this._payloads.externalize(res, retrySignal);
-    try {
-      await this._deliverResponse(stub.completeOrchestratorTask.bind(stub), res, retrySignal);
-    } catch (e: unknown) {
-      const error = e instanceof Error ? e : new Error(String(e));
-      WorkerLogs.completionError(this._logger, req.getInstanceid(), error);
-    }
+    return complete(res);
   }
 
   /**
@@ -1377,10 +1458,10 @@ export class TaskHubGrpcWorker {
     req: pb.ActivityRequest,
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
-  ): void {
+  ): Promise<SettlementResult> {
     const retrySignal = this._abortController?.signal;
     const workPromise = this._executeActivityInternal(req, completionToken, stub, retrySignal);
-    this._trackPendingWorkItem(
+    return this._trackPendingWorkItem(
       workPromise,
       (error) => WorkerLogs.workerError(this._logger, error),
       () =>
@@ -1401,7 +1482,7 @@ export class TaskHubGrpcWorker {
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
     retrySignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<SettlementResult> {
     if (this._payloads) await this._payloads.resolve(req, retrySignal);
     const instanceId = req.getOrchestrationinstance()?.getInstanceid();
 
@@ -1412,13 +1493,12 @@ export class TaskHubGrpcWorker {
     const versionCheck = this._checkVersionCompatibility(req.getVersion()?.getValue(), req.getName(), "activity");
     if (!versionCheck.compatible && !versionCheck.shouldFail) {
       WorkerLogs.versionMismatchAbandon(this._logger, instanceId, versionCheck.errorType!, versionCheck.errorMessage!);
-      try {
-        const abandon = new pb.AbandonActivityTaskRequest().setCompletiontoken(completionToken);
-        await this._deliverResponse(stub.abandonTaskActivityWorkItem.bind(stub), abandon, retrySignal);
-      } catch (error: unknown) {
-        WorkerLogs.completionError(this._logger, instanceId, error);
-      }
-      return;
+      const abandon = new pb.AbandonActivityTaskRequest().setCompletiontoken(completionToken);
+      return this._settle(
+        () => this._deliverResponse(stub.abandonTaskActivityWorkItem.bind(stub), abandon, retrySignal),
+        (error) => WorkerLogs.completionError(this._logger, instanceId, error),
+        "abandonmentUnconfirmed",
+      );
     }
 
     const res = new pb.ActivityResponse()
@@ -1473,12 +1553,10 @@ export class TaskHubGrpcWorker {
     }
 
     if (this._payloads) await this._payloads.externalize(res, retrySignal);
-    try {
-      await this._deliverResponse(stub.completeActivityTask.bind(stub), res, retrySignal);
-    } catch (e: unknown) {
-      const error = e instanceof Error ? e : new Error(String(e));
-      WorkerLogs.activityResponseError(this._logger, req.getName(), req.getTaskid(), instanceId!, error);
-    }
+    return this._settle(
+      () => this._deliverResponse(stub.completeActivityTask.bind(stub), res, retrySignal),
+      (error) => WorkerLogs.activityResponseError(this._logger, req.getName(), req.getTaskid(), instanceId, error),
+    );
   }
 
   /**
@@ -1489,10 +1567,10 @@ export class TaskHubGrpcWorker {
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
     operationInfos?: pb.OperationInfo[],
-  ): void {
+  ): Promise<SettlementResult> {
     const retrySignal = this._abortController?.signal;
     const workPromise = this._executeEntityInternal(req, completionToken, stub, operationInfos, retrySignal);
-    this._trackPendingWorkItem(
+    return this._trackPendingWorkItem(
       workPromise,
       (error) => WorkerLogs.workerError(this._logger, error),
       () =>
@@ -1523,7 +1601,7 @@ export class TaskHubGrpcWorker {
     stub: stubs.TaskHubSidecarServiceClient,
     operationInfos?: pb.OperationInfo[],
     retrySignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<SettlementResult> {
     if (this._payloads) await this._payloads.resolve(req, retrySignal);
     const instanceIdString = req.getInstanceid();
 
@@ -1543,8 +1621,7 @@ export class TaskHubGrpcWorker {
         completionToken,
         `Invalid entity instance id format: '${instanceIdString}'`,
       );
-      await this._sendEntityResult(batchResult, stub, retrySignal);
-      return;
+      return this._sendEntityResult(batchResult, stub, retrySignal);
     }
 
     let batchResult: pb.EntityBatchResult;
@@ -1591,7 +1668,7 @@ export class TaskHubGrpcWorker {
       batchResult.setOperationinfosList(infosToInclude);
     }
 
-    await this._sendEntityResult(batchResult, stub, retrySignal);
+    return this._sendEntityResult(batchResult, stub, retrySignal);
   }
 
   /**
@@ -1601,10 +1678,10 @@ export class TaskHubGrpcWorker {
     req: pb.EntityRequest,
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
-  ): void {
+  ): Promise<SettlementResult> {
     const retrySignal = this._abortController?.signal;
     const workPromise = this._executeEntityV2Internal(req, completionToken, stub, retrySignal);
-    this._trackPendingWorkItem(
+    return this._trackPendingWorkItem(
       workPromise,
       (error) => WorkerLogs.workerError(this._logger, error),
       () =>
@@ -1634,7 +1711,7 @@ export class TaskHubGrpcWorker {
     completionToken: string,
     stub: stubs.TaskHubSidecarServiceClient,
     retrySignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<SettlementResult> {
     if (this._payloads) await this._payloads.resolve(req, retrySignal);
     // Convert EntityRequest (V2) to EntityBatchRequest (V1) format
     const batchRequest = new pb.EntityBatchRequest();
@@ -1715,7 +1792,7 @@ export class TaskHubGrpcWorker {
     batchRequest.setOperationsList(operations);
 
     // Delegate to the V1 execution logic with V2 operationInfos
-    await this._executeEntityInternal(batchRequest, completionToken, stub, operationInfos, retrySignal);
+    return this._executeEntityInternal(batchRequest, completionToken, stub, operationInfos, retrySignal);
   }
 
   /**
@@ -1769,13 +1846,12 @@ export class TaskHubGrpcWorker {
     batchResult: pb.EntityBatchResult,
     stub: stubs.TaskHubSidecarServiceClient,
     retrySignal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<SettlementResult> {
     if (this._payloads) await this._payloads.externalize(batchResult, retrySignal);
-    try {
-      await this._deliverResponse(stub.completeEntityTask.bind(stub), batchResult, retrySignal);
-    } catch (e: any) {
-      WorkerLogs.entityResponseDeliveryFailed(this._logger, e);
-    }
+    return this._settle(
+      () => this._deliverResponse(stub.completeEntityTask.bind(stub), batchResult, retrySignal),
+      (error) => WorkerLogs.entityResponseDeliveryFailed(this._logger, error),
+    );
   }
 }
 

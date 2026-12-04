@@ -34,6 +34,9 @@
 
 ### Fixes
 
+- Enable stream recovery when the Scheduler cannot confirm work-item abandonment, so health
+  pings do not keep an outstanding delivery locked to a worker that is no longer processing it.
+  Use `builder.reconnectOnUnconfirmedAbandonment(false)` to retain legacy behavior during rollout.
 - Explicitly disable core timer segmentation in the Azure-managed worker builder, matching Python's
   native DTS timers. Functions connected to DTS still inherits the core three-day default.
 - Select TLS from the Azure-managed endpoint scheme independently of authentication, and require explicit opt-in

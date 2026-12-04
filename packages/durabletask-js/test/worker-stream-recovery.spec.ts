@@ -13,11 +13,6 @@ type MockStream = EventEmitter & {
   destroy: jest.Mock;
 };
 
-type StreamResult = {
-  outcome: "shutdown" | "silentDisconnect" | "gracefulDrain";
-  firstMessageObserved: boolean;
-};
-
 function createMockStream(): MockStream {
   const stream = new EventEmitter() as MockStream;
   stream.cancel = jest.fn();
@@ -30,12 +25,13 @@ function consumeStream(
   stream: MockStream,
   signal?: AbortSignal,
   onFirstMessage = jest.fn(),
-): Promise<StreamResult> {
-  return (worker as any)._consumeWorkItemStream(
+) {
+  return worker["_consumeWorkItemStream"](
     stream as unknown as grpc.ClientReadableStream<pb.WorkItem>,
     {} as stubs.TaskHubSidecarServiceClient,
     signal,
     onFirstMessage,
+    jest.fn(),
   );
 }
 

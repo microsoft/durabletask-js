@@ -19,7 +19,7 @@ import { WorkItemFilters } from "../src/worker/work-item-filters";
 import { VersionMatchStrategy } from "../src/worker/versioning-options";
 
 type HelloCallback = (error: grpc.ServiceError | null, response: Empty) => void;
-type MockStream = EventEmitter & { cancel: jest.Mock; destroy: jest.Mock };
+type MockStream = EventEmitter & { pause: jest.Mock; cancel: jest.Mock; destroy: jest.Mock };
 type MockStub = stubs.TaskHubSidecarServiceClient & {
   hello: jest.Mock;
   getWorkItems: jest.Mock;
@@ -42,6 +42,7 @@ function createHealthPing(): pb.WorkItem {
 
 function createMockStream(closeSynchronously = false): MockStream {
   const stream = new EventEmitter() as MockStream;
+  stream.pause = jest.fn();
   stream.cancel = jest.fn(() => {
     if (closeSynchronously) {
       stream.emit("close");
@@ -148,6 +149,63 @@ describe("TaskHubGrpcWorker startup", () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it.each([false, true])(
+    "coalesces abandonment failures and drains only their stream (timeout=%s)",
+    async (timeout) => {
+      jest.spyOn(Math, "random").mockReturnValue(0.5);
+      const streams: MockStream[] = [];
+      const worker = await startWorker(createStub(streams), {
+        reconnectOnUnconfirmedAbandonment: true,
+        silentDisconnectTimeoutMs: 100,
+      });
+      let finish!: (result: "settled" | "abandonmentUnconfirmed") => void;
+      const handler = jest
+        .fn<ReturnType<(typeof worker)["_dispatchWorkItem"]>, Parameters<(typeof worker)["_dispatchWorkItem"]>>()
+        .mockResolvedValueOnce("abandonmentUnconfirmed")
+        .mockResolvedValueOnce("abandonmentUnconfirmed")
+        .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      worker["_dispatchWorkItem"] = handler;
+      for (let i = 0; i < 3; i++) streams[0].emit("data", new pb.WorkItem());
+      await jest.advanceTimersByTimeAsync(0);
+      expect(streams[0].pause).toHaveBeenCalledTimes(1);
+      streams[0].emit("data", new pb.WorkItem());
+      expect(handler).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(29999);
+      expect(streams[0].cancel).not.toHaveBeenCalled();
+      if (timeout) await jest.advanceTimersByTimeAsync(1);
+      else finish("settled");
+      await jest.advanceTimersByTimeAsync(500);
+      expect(streams[0].cancel).toHaveBeenCalledTimes(1);
+      expect(streams).toHaveLength(2);
+      if (timeout) {
+        finish("abandonmentUnconfirmed"); // A late failure cannot drain the replacement.
+        await flushPromises();
+        expect(streams[1].pause).not.toHaveBeenCalled();
+      }
+      await stopWorker(worker);
+    },
+  );
+
+  it("backs off repeated settlement reconnects across pings until an RPC succeeds", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+    const streams: MockStream[] = [];
+    const worker = await startWorker(createStub(streams), { reconnectOnUnconfirmedAbandonment: true });
+    worker["_dispatchWorkItem"] = (item) =>
+      item.hasHealthping()
+        ? undefined
+        : Promise.resolve(item.getCompletiontoken() === "ok" ? "settled" : "abandonmentUnconfirmed");
+    for (const [i, delay] of [500, 1000, 500].entries()) {
+      streams[i].emit("data", createHealthPing());
+      if (i === 2) streams[i].emit("data", new pb.WorkItem().setCompletiontoken("ok"));
+      streams[i].emit("data", new pb.WorkItem());
+      await jest.advanceTimersByTimeAsync(delay - 1);
+      expect(streams).toHaveLength(i + 1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(streams).toHaveLength(i + 2);
+    }
+    await stopWorker(worker);
   });
 
   describe("explicit work item filter validation", () => {
