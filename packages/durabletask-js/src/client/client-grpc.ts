@@ -47,6 +47,7 @@ export class GrpcClient {
     // Custom dispatch can change the channel or authority per call. Don't guess the cookie origin in that case.
     if (
       !headers.get("set-cookie").length ||
+      options["grpc.default_authority"] ||
       options.channelOverride ||
       options.channelFactoryOverride ||
       options.callInvocationTransformer ||
@@ -58,8 +59,7 @@ export class GrpcClient {
 
     // Use the logical HTTP authority, not the IP of the resolved subchannel (or a CONNECT proxy).
     const target = this._hostAddress.replace(/^(?:dns|ipv[46]):(?:\/\/[^/]*\/)?/, "");
-    const authority =
-      options["grpc.default_authority"] || (/^ipv[46]:/.test(this._hostAddress) ? target.split(",")[0] : target);
+    const authority = /^ipv[46]:/.test(this._hostAddress) ? target.split(",")[0] : target;
     const decorate = responseCookies(
       headers,
       authority,

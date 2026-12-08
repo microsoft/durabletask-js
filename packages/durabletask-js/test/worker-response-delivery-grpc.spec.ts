@@ -2,6 +2,10 @@
 // Licensed under the MIT License.
 
 import * as grpc from "@grpc/grpc-js";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { Empty } from "google-protobuf/google/protobuf/empty_pb";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
@@ -41,6 +45,9 @@ describe("Worker response retries over gRPC", () => {
       onHello?: (metadata: grpc.Metadata) => void;
       onStream?: (call: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>) => void;
       metadataGenerator?: () => Promise<grpc.Metadata>;
+      options?: grpc.ClientOptions;
+      clientCredentials?: grpc.ChannelCredentials;
+      serverCredentials?: grpc.ServerCredentials;
     },
   ) {
     const firstStream = deferred<grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>>();
@@ -58,12 +65,15 @@ describe("Worker response retries over gRPC", () => {
       completeActivityTask,
     });
     const port = await new Promise<number>((resolve, reject) => {
-      server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, boundPort) =>
-        error ? reject(error) : resolve(boundPort),
+      server.bindAsync(
+        "127.0.0.1:0",
+        hooks?.serverCredentials ?? grpc.ServerCredentials.createInsecure(),
+        (error, boundPort) => (error ? reject(error) : resolve(boundPort)),
       );
     });
     worker = new TaskHubGrpcWorker({
       hostAddress: `127.0.0.1:${port}`,
+      credentials: hooks?.clientCredentials,
       metadataGenerator: hooks?.metadataGenerator,
       logger,
       shutdownTimeoutMs: 100,
@@ -83,12 +93,84 @@ describe("Worker response retries over gRPC", () => {
             },
           ],
         }),
+        ...hooks?.options,
       },
     });
     worker.addNamedActivity("answer", activity);
     await worker.start();
     return withTimeout(firstStream.promise, 5000);
   }
+
+  async function completeWithCookie(hooks: NonNullable<Parameters<typeof start>[1]>, setCookie: string) {
+    const received = deferred<grpc.Metadata>();
+    const subscription = await start(
+      (call, callback) => {
+        callback(null, new pb.CompleteTaskResponse());
+        received.resolve(call.metadata);
+      },
+      {
+        ...hooks,
+        onStream(call) {
+          const response = new grpc.Metadata();
+          response.set("set-cookie", setCookie);
+          call.sendMetadata(response);
+        },
+      },
+    );
+    subscription.write(workItem());
+    const metadata = await withTimeout(received.promise, 5000);
+    await Promise.all(worker["_pendingWorkItems"]);
+    expect(logger.error).not.toHaveBeenCalled();
+    return metadata.get("cookie");
+  }
+
+  it("returns a secure host cookie on a verified TLS connection with explicit credentials", async () => {
+    const fixture = `.worker-tls-${randomUUID()}`;
+    mkdirSync(fixture, { mode: 0o700 });
+    try {
+      const keyFile = join(fixture, "key.pem");
+      const cert = execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          keyFile,
+          "-days",
+          "1",
+          "-subj",
+          "/CN=localhost",
+          "-addext",
+          "subjectAltName=DNS:localhost",
+        ],
+        { stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const cookies = await completeWithCookie(
+        {
+          serverCredentials: grpc.ServerCredentials.createSsl(null, [
+            { cert_chain: cert, private_key: readFileSync(keyFile) },
+          ]),
+          clientCredentials: grpc.credentials.createSsl(cert),
+          options: { "grpc.ssl_target_name_override": "localhost" },
+        },
+        "__Host-route=secure; Path=/; Secure; HttpOnly",
+      );
+      expect(cookies).toEqual(["__Host-route=secure"]);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it.each<[string, grpc.ClientOptions]>([
+    ["a client interceptor", { interceptors: [(options, next) => new grpc.InterceptingCall(next(options))] }],
+    ["an authority override", { "grpc.default_authority": "virtual.example.test" }],
+  ])("does not replay stream cookies with %s", async (_name, options) => {
+    const cookies = await completeWithCookie({ options }, "route=local; Path=/");
+    expect(cookies).toEqual([]);
+  });
 
   it("keeps the originating stream's cookie across reconnects and response retries", async () => {
     const releaseFirst = deferred();

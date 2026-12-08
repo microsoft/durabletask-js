@@ -56,4 +56,32 @@ describe("work stream response cookies", () => {
       jest.useRealTimers();
     }
   });
+
+  it("caps the number of stored cookies without blocking valid replacements or deletions", () => {
+    const fields = Array.from({ length: 8 }, (_, i) => `item${i}=first`);
+    const decorate = capture([
+      ...fields,
+      "excess=ignored",
+      "item0=replaced",
+      "item1=; Max-Age=0",
+      "last=accepted",
+      "overflow=ignored",
+    ]);
+    expect(decorate(new Metadata(), complete).get("cookie")).toEqual([
+      ["item0=replaced", ...fields.slice(2), "last=accepted"].join("; "),
+    ]);
+  });
+
+  it("counts delimiters in the byte cap and keeps the old cookie if its replacement would exceed it", () => {
+    const first = "a=" + "x".repeat(4096 - "a=; b=x".length);
+    const decorate = capture([first, "b=x", "b=xx", "c=x", "a=" + "x".repeat(4096)]);
+    const expected = `${first}; b=x`;
+    expect(Buffer.byteLength(expected)).toBe(4096);
+    expect(decorate(new Metadata(), complete).get("cookie")).toEqual([expected]);
+  });
+
+  it("skips an oversized field without dropping later valid cookies", () => {
+    const decorate = capture(["route=" + "x".repeat(4096), "item=one"]);
+    expect(decorate(new Metadata(), complete).get("cookie")).toEqual(["item=one"]);
+  });
 });
