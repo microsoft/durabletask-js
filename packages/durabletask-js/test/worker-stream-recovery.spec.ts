@@ -34,6 +34,7 @@ function consumeStream(
     signal,
     onFirstMessage,
     onSettled,
+    jest.fn(),
   );
 }
 

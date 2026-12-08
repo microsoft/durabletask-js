@@ -32,7 +32,6 @@ export async function getMetadata(generator: MetadataGenerator, signal?: AbortSi
  * @param req The request object.
  * @param metadataGenerator Optional function to generate metadata for the call.
  * @param signal Optional signal that cancels the call.
- * @param mapRpcError Optional translation for errors returned by the RPC, not metadata or cancellation errors.
  * @returns A promise that resolves with the response or rejects with an error.
  */
 export async function callWithMetadata<TReq, TRes>(
@@ -44,7 +43,6 @@ export async function callWithMetadata<TReq, TRes>(
   req: TReq,
   metadataGenerator?: MetadataGenerator,
   signal?: AbortSignal,
-  mapRpcError?: (error: grpc.ServiceError) => Error,
 ): Promise<TRes> {
   const metadata = metadataGenerator ? await getMetadata(metadataGenerator, signal) : new grpc.Metadata();
   if (signal?.aborted) {
@@ -62,7 +60,7 @@ export async function callWithMetadata<TReq, TRes>(
       signal?.addEventListener("abort", onAbort, { once: true });
       call = method(req, metadata, (error, response) => {
         if (error) {
-          reject(mapRpcError ? mapRpcError(error) : error);
+          reject(error);
         } else {
           resolve(response);
         }

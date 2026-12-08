@@ -66,7 +66,14 @@ by upgrading a different worker. Recovery waits up to 30 seconds for other handl
 disconnecting. Heartbeat expiry does not shorten that drain. The replacement stream advertises
 the full concurrency hints; handlers left running on the old stream do not count against them.
 A slow activity can overlap its redelivery, and disconnect does not undo external side effects.
-Make activity side effects idempotent. No extra RPC is sent on a successful completion.
+Even an accepted abandon can lead to repeated redelivery without a reconnect if the same
+result keeps being rejected. Make external writes idempotent and fix the cause of the
+rejection (for example, an oversized result). No extra RPC is sent on a successful completion.
+
+If completion reports `NOT_FOUND`, the worker still attempts to abandon the token. If abandon
+also returns `NOT_FOUND`, the worker drains and reconnects: the status alone cannot tell a
+stale token from a missing task hub or an authorization denial. Check the hub name and the
+worker identity's permissions if the error persists.
 
 ### Large payloads
 

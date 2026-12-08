@@ -211,6 +211,46 @@ describe("TaskHubGrpcWorker startup", () => {
     await stopWorker(worker);
   });
 
+  it.each([false, true])(
+    "a success during drain resets only future reconnects (prior failure=%s)",
+    async (priorFailure) => {
+      jest.spyOn(Math, "random").mockReturnValue(0.5);
+      const streams: MockStream[] = [];
+      const worker = await startWorker(createStub(streams), { reconnectOnUnconfirmedAbandonment: true });
+      let settleSibling!: (result: "settled") => void;
+      worker["_dispatchWorkItem"] = (item) =>
+        item.getCompletiontoken() === "sibling"
+          ? new Promise((resolve) => (settleSibling = resolve))
+          : Promise.resolve("abandonmentUnconfirmed");
+
+      async function expectReconnectAfter(delay: number) {
+        const before = streams.length;
+        await jest.advanceTimersByTimeAsync(delay - 1);
+        expect(streams).toHaveLength(before);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(streams).toHaveLength(before + 1);
+      }
+
+      try {
+        if (priorFailure) {
+          streams[0].emit("data", new pb.WorkItem());
+          await expectReconnectAfter(500);
+        }
+        const draining = streams.at(-1)!;
+        draining.emit("data", new pb.WorkItem().setCompletiontoken("sibling"));
+        draining.emit("data", new pb.WorkItem());
+        await flushPromises();
+        expect(draining.pause).toHaveBeenCalledTimes(1);
+        settleSibling("settled");
+        await expectReconnectAfter(priorFailure ? 1000 : 500);
+        streams.at(-1)!.emit("data", new pb.WorkItem());
+        await expectReconnectAfter(500);
+      } finally {
+        await stopWorker(worker);
+      }
+    },
+  );
+
   describe("explicit work item filter validation", () => {
     let worker: TaskHubGrpcWorker;
     let stub: MockStub;

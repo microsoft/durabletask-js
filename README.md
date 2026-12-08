@@ -215,12 +215,22 @@ The first unconfirmed abandonment starts a single 30-second deadline. Heartbeat 
 cannot interrupt this drain; if the heartbeat expires first, normal silent-disconnect
 recovery applies. Explicit shutdown can interrupt either path. Deliveries still buffered
 by Node are not dispatched during the drain. On disconnect, the Scheduler can redeliver
-outstanding work. Successful abandonment or `NOT_FOUND` (ownership already
-lost) does not trigger a reconnect. The worker does not rerun work locally or cancel a
+outstanding work. An accepted abandon leaves the stream open. A stale completion can return
+`NOT_FOUND`, but a missing hub or masked authorization failure can return the same status.
+The worker still attempts abandonment; `NOT_FOUND` on abandon does not confirm release.
+The worker does not rerun work locally or cancel a
 long-running activity during recovery; after the deadline, it can overlap a redelivery.
 Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedAbandonment`
 is set to `true`. Opt in only if disconnect releases outstanding deliveries and stale
 completion tokens are rejected.
+
+The ten-send limit applies to one RPC retry sequence, **not** to the number of times DTS
+can deliver the work. For example, an activity can perform a side effect and return a result
+that is always too large to send. Even if abandonment succeeds every time, the backend
+can redeliver the activity on the same stream and repeat that side effect. Reconnect backoff
+does not limit these executions. Make side effects idempotent and investigate repeated
+settlement errors; for a confirmed size limit, reduce or externalize the result rather
+than assuming every `RESOURCE_EXHAUSTED` is a permanent payload error.
 
 Workers can be upgraded independently; only upgraded workers recover their own streams.
 See [rolling out AzureManaged worker recovery](packages/durabletask-js-azuremanaged/README.md#rolling-out-worker-stream-recovery)

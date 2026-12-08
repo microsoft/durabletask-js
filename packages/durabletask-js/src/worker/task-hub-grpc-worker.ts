@@ -62,15 +62,7 @@ type WorkItemStreamResult = {
   firstMessageObserved: boolean;
 };
 
-type SettlementResult = "settled" | "ownershipLost" | "completionFailed" | "abandonmentUnconfirmed" | "notSent";
-
-class WorkItemOwnershipLost extends Error {}
-
-function classifySettlementError(error: grpc.ServiceError): Error {
-  return error.code === grpc.status.NOT_FOUND
-    ? new WorkItemOwnershipLost("The worker no longer owns this delivery.", { cause: error })
-    : error;
-}
+type SettlementResult = "settled" | "completionFailed" | "abandonmentUnconfirmed" | "notSent";
 
 /**
  * Options for creating a TaskHubGrpcWorker.
@@ -559,6 +551,10 @@ export class TaskHubGrpcWorker {
           () => {
             settlementBackoff = undefined;
           },
+          () => {
+            // Reserve this drain's window now. A sibling settling later resets only future drains.
+            backoff = settlementBackoff ??= new ExponentialBackoff({ jitterStrategy: "full" });
+          },
         );
         if (result.outcome === "shutdown") {
           return;
@@ -566,9 +562,7 @@ export class TaskHubGrpcWorker {
 
         if (result.outcome === "silentDisconnect") {
           WorkerLogs.streamTimeout(this._logger, this._silentDisconnectTimeoutMs);
-        } else if (result.outcome === "abandonmentUnconfirmed") {
-          backoff = settlementBackoff ??= new ExponentialBackoff({ jitterStrategy: "full" });
-        } else {
+        } else if (result.outcome === "gracefulDrain") {
           WorkerLogs.streamEnded(this._logger);
         }
         retryStream = true;
@@ -579,6 +573,7 @@ export class TaskHubGrpcWorker {
           return;
         }
 
+        backoff = this._backoff;
         const error = err instanceof Error ? err : new Error(String(err));
         const status = this._getGrpcStatus(error);
         if (streamEstablished) {
@@ -671,6 +666,7 @@ export class TaskHubGrpcWorker {
     signal: AbortSignal | undefined,
     onFirstMessage: () => void,
     onSettled: () => void,
+    onDrainStarted: () => void,
   ): Promise<WorkItemStreamResult> {
     return new Promise<WorkItemStreamResult>((resolve, reject) => {
       let silentDisconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -742,6 +738,7 @@ export class TaskHubGrpcWorker {
         activeHandlers--;
         if (result === "settled") onSettled();
         if (result === "abandonmentUnconfirmed" && drainTimer === undefined) {
+          onDrainStarted();
           WorkerLogs.drainingAfterAbandonmentFailure(this._logger);
           if (activeHandlers === 0) {
             reconnect();
@@ -1088,10 +1085,7 @@ export class TaskHubGrpcWorker {
       await send();
       return "settled";
     } catch (error) {
-      if (error instanceof WorkItemOwnershipLost) {
-        onError(error.cause);
-        return "ownershipLost";
-      }
+      // NOT_FOUND can also mean the hub is missing or inaccessible, not that the token is stale.
       onError(error);
       return failure;
     }
@@ -1105,13 +1099,7 @@ export class TaskHubGrpcWorker {
     let backoff: ExponentialBackoff | undefined;
     for (;;) {
       try {
-        return await callWithMetadata<TReq, TRes>(
-          method,
-          request,
-          this._metadataGenerator,
-          signal,
-          classifySettlementError,
-        );
+        return await callWithMetadata(method, request, this._metadataGenerator, signal);
       } catch (error) {
         const status = error instanceof Error ? this._getGrpcStatus(error) : undefined;
         if (

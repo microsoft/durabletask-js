@@ -186,7 +186,10 @@ describe("Worker response retries over gRPC", () => {
     });
   }
 
-  it("redelivers on a fresh stream after pings outlive completion and abandonment retries", async () => {
+  it.each([
+    [grpc.status.UNAVAILABLE, 10],
+    [grpc.status.NOT_FOUND, 1],
+  ])("redelivers on a fresh stream when completion and abandon both return status %s", async (status, sends) => {
     shortenResponseBackoff();
     const released = deferred();
     const finished = deferred<pb.ActivityResponse>();
@@ -197,7 +200,7 @@ describe("Worker response retries over gRPC", () => {
       (call, callback) => {
         completions.push(call.request.getCompletiontoken());
         if (call.request.getCompletiontoken() === "answer-token") {
-          callback({ code: grpc.status.UNAVAILABLE, message: "completion unavailable" });
+          callback({ code: status, message: "completion rejected" });
         } else {
           callback(null, new pb.CompleteTaskResponse());
           finished.resolve(call.request);
@@ -208,7 +211,7 @@ describe("Worker response retries over gRPC", () => {
         abandonTaskActivityWorkItem: (call, callback) => {
           abandons.push(call.request.getCompletiontoken());
           first.write(new pb.WorkItem().setHealthping(new pb.HealthPing()));
-          callback({ code: grpc.status.UNAVAILABLE, message: "abandonment unavailable" });
+          callback({ code: status, message: "abandonment rejected" });
         },
         onStream: (stream) => {
           if (++streams === 1) stream.once("cancelled", released.resolve);
@@ -219,17 +222,17 @@ describe("Worker response retries over gRPC", () => {
     first.write(workItem());
     const response = await withTimeout(finished.promise, 5000);
     expect(streams).toBe(2);
-    expect(completions).toEqual([...Array(10).fill("answer-token"), "redelivery-token"]);
-    expect(abandons).toEqual(Array(10).fill("answer-token"));
+    expect(completions).toEqual([...Array(sends).fill("answer-token"), "redelivery-token"]);
+    expect(abandons).toEqual(Array(sends).fill("answer-token"));
     expect(response.getResult()?.getValue()).toBe("42");
     expect(activity).toHaveBeenCalledTimes(2);
   });
 
   it.each([
     ["default backend", undefined, grpc.status.PERMISSION_DENIED, undefined],
-    ["lost completion token", true, grpc.status.NOT_FOUND, undefined],
+    ["default backend NOT_FOUND", undefined, grpc.status.NOT_FOUND, undefined],
+    ["completion NOT_FOUND followed by confirmed abandon", true, grpc.status.NOT_FOUND, grpc.status.OK],
     ["confirmed abandon", true, grpc.status.PERMISSION_DENIED, grpc.status.OK],
-    ["lost abandonment token", true, grpc.status.PERMISSION_DENIED, grpc.status.NOT_FOUND],
   ] as const)("keeps handling work on the original stream: %s", async (_label, recovery, completion, abandon) => {
     const failed = deferred();
     const finished = deferred();
@@ -264,6 +267,31 @@ describe("Worker response retries over gRPC", () => {
     await withTimeout(finished.promise, 5000);
     expect(streams).toBe(1);
     expect(abandons).toEqual(abandon === undefined ? [] : ["answer-token"]);
+  });
+
+  it("can re-execute on the same stream after an oversized result is rejected and abandonment is accepted", async () => {
+    const finished = deferred();
+    const abandons: string[] = [];
+    let streams = 0;
+    const first = await start(
+      (_call, callback) => callback({ code: grpc.status.RESOURCE_EXHAUSTED, message: "result too large" }),
+      {
+        reconnectOnUnconfirmedAbandonment: true,
+        onStream: () => streams++,
+        abandonTaskActivityWorkItem: (call, callback) => {
+          abandons.push(call.request.getCompletiontoken());
+          callback(null, new pb.AbandonActivityTaskResponse());
+          if (abandons.length === 1) first.write(workItem().setCompletiontoken("redelivery-token"));
+          else finished.resolve();
+        },
+      },
+    );
+    first.write(workItem());
+    await withTimeout(finished.promise, 5000);
+    await Promise.all(worker["_pendingWorkItems"]);
+    expect(streams).toBe(1);
+    expect(abandons).toEqual(["answer-token", "redelivery-token"]);
+    expect(activity).toHaveBeenCalledTimes(2);
   });
 
   it("bounds SDK sends to ten without overriding configured transport retries", async () => {
