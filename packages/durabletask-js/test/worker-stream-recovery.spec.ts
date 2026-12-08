@@ -3,6 +3,7 @@
 
 import * as grpc from "@grpc/grpc-js";
 import { EventEmitter } from "events";
+import { Readable } from "node:stream";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
 import { NoOpLogger } from "../src/types/logger.type";
@@ -22,16 +23,17 @@ function createMockStream(): MockStream {
 
 function consumeStream(
   worker: TaskHubGrpcWorker,
-  stream: MockStream,
+  stream: EventEmitter & { cancel(): void; destroy(): void },
   signal?: AbortSignal,
   onFirstMessage = jest.fn(),
+  onSettled = jest.fn(),
 ) {
   return worker["_consumeWorkItemStream"](
     stream as unknown as grpc.ClientReadableStream<pb.WorkItem>,
     {} as stubs.TaskHubSidecarServiceClient,
     signal,
     onFirstMessage,
-    jest.fn(),
+    onSettled,
   );
 }
 
@@ -41,6 +43,7 @@ describe("Worker Stream Recovery", () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
   });
 
@@ -106,6 +109,82 @@ describe("Worker Stream Recovery", () => {
     });
     expect(stream.cancel).toHaveBeenCalledTimes(1);
     expect(stream.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["settlement", "shutdown"] as const)("ignores an expired heartbeat while draining until %s", async (end) => {
+    const worker = new TaskHubGrpcWorker({
+      logger: new NoOpLogger(),
+      reconnectOnUnconfirmedAbandonment: true,
+      silentDisconnectTimeoutMs: 100,
+    });
+    const stream = Object.assign(new Readable({ objectMode: true, read() {} }), { cancel: jest.fn() });
+    const controller = new AbortController();
+    const timers = jest.spyOn(global, "setTimeout");
+    const onSettled = jest.fn();
+    let settle!: (result: "settled") => void;
+    const dispatch = jest
+      .fn<ReturnType<(typeof worker)["_dispatchWorkItem"]>, []>()
+      .mockResolvedValueOnce("abandonmentUnconfirmed")
+      .mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+    worker["_dispatchWorkItem"] = dispatch;
+    const outcome = consumeStream(worker, stream, controller.signal, jest.fn(), onSettled);
+    stream.push(new pb.WorkItem());
+    stream.push(new pb.WorkItem());
+    await jest.advanceTimersByTimeAsync(0);
+    expect(stream.isPaused()).toBe(true);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+
+    // Simulate an already-queued watchdog callback and a transport delivery buffered after pause().
+    const heartbeat = timers.mock.calls.filter(([, delay]) => delay === 100).at(-1)![0];
+    heartbeat();
+    stream.push(new pb.WorkItem());
+    await jest.advanceTimersByTimeAsync(100);
+    expect(stream.cancel).not.toHaveBeenCalled();
+    expect(stream.readableLength).toBe(1);
+
+    if (end === "shutdown") controller.abort();
+    settle("settled");
+    await expect(outcome).resolves.toMatchObject({
+      outcome: end === "shutdown" ? "shutdown" : "abandonmentUnconfirmed",
+    });
+    await jest.advanceTimersByTimeAsync(30000);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(stream.cancel).toHaveBeenCalledTimes(end === "shutdown" ? 0 : 1);
+    expect(onSettled).toHaveBeenCalledTimes(end === "shutdown" ? 0 : 1);
+    stream.destroy();
+  });
+
+  it("keeps a heartbeat-first disconnect when a handler later reports an unconfirmed abandonment", async () => {
+    const worker = new TaskHubGrpcWorker({
+      logger: new NoOpLogger(),
+      reconnectOnUnconfirmedAbandonment: true,
+      silentDisconnectTimeoutMs: 100,
+    });
+    const expired = createMockStream();
+    let fail!: (result: "abandonmentUnconfirmed") => void;
+    let settle!: (result: "settled") => void;
+    const onSettled = jest.fn();
+    worker["_dispatchWorkItem"] = jest
+      .fn<ReturnType<(typeof worker)["_dispatchWorkItem"]>, []>()
+      .mockReturnValueOnce(new Promise((resolve) => (fail = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+    const outcome = consumeStream(worker, expired, undefined, jest.fn(), onSettled);
+    expired.emit("data", new pb.WorkItem());
+    expired.emit("data", new pb.WorkItem());
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(outcome).resolves.toMatchObject({ outcome: "silentDisconnect" });
+
+    const replacement = createMockStream();
+    const controller = new AbortController();
+    const next = consumeStream(worker, replacement, controller.signal, jest.fn(), onSettled);
+    settle("settled");
+    fail("abandonmentUnconfirmed");
+    await jest.advanceTimersByTimeAsync(99);
+    expect(onSettled).not.toHaveBeenCalled();
+    expect(expired.cancel).toHaveBeenCalledTimes(1);
+    expect(replacement.cancel).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(next).resolves.toMatchObject({ outcome: "shutdown" });
   });
 
   it("uses a 120-second silence window by default", async () => {

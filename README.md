@@ -190,7 +190,8 @@ do not use `0` to disable a work-item kind.
 Omitted values default to 100 times `os.availableParallelism()`. Values must be non-negative
 safe integers; `0` is forwarded unchanged. Values above the protocol's signed 32-bit range
 are capped at `2147483647` on the wire. The same three hints are sent on initial and
-reconnected work-item streams.
+reconnected work-item streams. These are per-stream hints, not a process-wide cap: a
+replacement stream advertises the full hints even if a handler from the old stream is still running.
 
 You can find more samples in the [examples/azure-managed](./examples/azure-managed) directory.
 
@@ -209,8 +210,12 @@ more than ten network attempts.
 
 Workers built with the AzureManaged builder try to abandon the delivery if completion fails. If
 abandonment also fails, health pings alone cannot release the delivery: the worker pauses
-that stream, waits up to 30 seconds for its other handlers, then disconnects so the Scheduler
-can redeliver outstanding work. Successful abandonment or `NOT_FOUND` (ownership already
+that stream and waits for already-dispatched handlers, including their settlement RPCs.
+The first unconfirmed abandonment starts a single 30-second deadline. Heartbeat expiry
+cannot interrupt this drain; if the heartbeat expires first, normal silent-disconnect
+recovery applies. Explicit shutdown can interrupt either path. Deliveries still buffered
+by Node are not dispatched during the drain. On disconnect, the Scheduler can redeliver
+outstanding work. Successful abandonment or `NOT_FOUND` (ownership already
 lost) does not trigger a reconnect. The worker does not rerun work locally or cancel a
 long-running activity during recovery; after the deadline, it can overlap a redelivery.
 Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedAbandonment`

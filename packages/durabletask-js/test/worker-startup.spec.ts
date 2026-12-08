@@ -161,10 +161,11 @@ describe("TaskHubGrpcWorker startup", () => {
         silentDisconnectTimeoutMs: 100,
       });
       let finish!: (result: "settled" | "abandonmentUnconfirmed") => void;
+      let failSibling!: (result: "abandonmentUnconfirmed") => void;
       const handler = jest
         .fn<ReturnType<(typeof worker)["_dispatchWorkItem"]>, Parameters<(typeof worker)["_dispatchWorkItem"]>>()
         .mockResolvedValueOnce("abandonmentUnconfirmed")
-        .mockResolvedValueOnce("abandonmentUnconfirmed")
+        .mockReturnValueOnce(new Promise((resolve) => (failSibling = resolve)))
         .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
       worker["_dispatchWorkItem"] = handler;
       for (let i = 0; i < 3; i++) streams[0].emit("data", new pb.WorkItem());
@@ -172,7 +173,9 @@ describe("TaskHubGrpcWorker startup", () => {
       expect(streams[0].pause).toHaveBeenCalledTimes(1);
       streams[0].emit("data", new pb.WorkItem());
       expect(handler).toHaveBeenCalledTimes(3);
-      await jest.advanceTimersByTimeAsync(29999);
+      await jest.advanceTimersByTimeAsync(15000);
+      failSibling("abandonmentUnconfirmed");
+      await jest.advanceTimersByTimeAsync(14999);
       expect(streams[0].cancel).not.toHaveBeenCalled();
       if (timeout) await jest.advanceTimersByTimeAsync(1);
       else finish("settled");

@@ -63,7 +63,9 @@ Old and new workers can share a task hub: recovery changes neither work-item mes
 orchestration history. A new worker can release only its own stream's outstanding work; any
 eligible worker can receive the redelivery. A stuck delivery on an old worker is not rescued
 by upgrading a different worker. Recovery waits up to 30 seconds for other handlers before
-disconnecting; a slow activity can still be running when another worker starts its redelivery.
+disconnecting. Heartbeat expiry does not shorten that drain. The replacement stream advertises
+the full concurrency hints; handlers left running on the old stream do not count against them.
+A slow activity can overlap its redelivery, and disconnect does not undo external side effects.
 Make activity side effects idempotent. No extra RPC is sent on a successful completion.
 
 ### Large payloads
