@@ -418,16 +418,23 @@ describe("Worker history streaming over gRPC", () => {
       };
       const execute = jest.spyOn(OrchestrationExecutor.prototype, "execute");
       await start();
+      const headers = new grpc.Metadata();
+      headers.add("set-cookie", "route=worker");
+      headers.add("set-cookie", `history=only; Path=${stubs.TaskHubSidecarServiceService.streamInstanceHistory.path}`);
+      subscription!.sendMetadata(headers);
       send(request());
       await waitFor(() => responses.length > 0 || abandonments.length > 0);
       await settled();
       expect(historyCalls).toHaveLength(1);
+      expect(historyCalls[0].metadata.get("cookie")).toEqual(["history=only; route=worker"]);
       expect(execute).not.toHaveBeenCalled();
       if (failureStrategy === VersionFailureStrategy.Reject) {
+        expect(abandonmentMetadata[0].get("cookie")).toEqual(["route=worker"]);
         expect(abandonments[0].getCompletiontoken()).toBe("history-token");
         expect(abandonmentMetadata[0].get("taskhub")).toEqual(["history-test"]);
         expect(abandonmentMetadata[0].get("authorization")).toEqual(["test-token"]);
       } else {
+        expect(responseMetadata[0].get("cookie")).toEqual(["route=worker"]);
         expect(abandonments).toHaveLength(0);
         expect(responses[0].getActionsList()[0].getCompleteorchestration()!.getFailuredetails()!.getErrortype()).toBe(
           "VersionMismatch",

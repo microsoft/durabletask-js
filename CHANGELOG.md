@@ -49,6 +49,7 @@
 
 ### Fixes
 
+- Honor response cookies from the worker's work-item stream on its follow-up calls, including retries.
 - Scope reserved payload-cleanup version exemptions and filters to their task kind, preserving
   customer tasks with reserved names in another category and their configured versions.
 - Validate malformed v2 cleanup tokens before store I/O; use `InvalidPayloadTokenError` for

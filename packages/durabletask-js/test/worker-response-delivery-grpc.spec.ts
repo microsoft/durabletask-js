@@ -35,13 +35,23 @@ describe("Worker response retries over gRPC", () => {
     }
   });
 
-  async function start(completeActivityTask: stubs.ITaskHubSidecarServiceServer["completeActivityTask"]) {
+  async function start(
+    completeActivityTask: stubs.ITaskHubSidecarServiceServer["completeActivityTask"],
+    hooks?: {
+      onHello?: (metadata: grpc.Metadata) => void;
+      onStream?: (call: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>) => void;
+      metadataGenerator?: () => Promise<grpc.Metadata>;
+    },
+  ) {
     const firstStream = deferred<grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>>();
     server.addService(stubs.TaskHubSidecarServiceService, {
-      hello: (_call: grpc.ServerUnaryCall<Empty, Empty>, callback: grpc.sendUnaryData<Empty>) =>
-        callback(null, new Empty()),
+      hello: (call: grpc.ServerUnaryCall<Empty, Empty>, callback: grpc.sendUnaryData<Empty>) => {
+        hooks?.onHello?.(call.metadata);
+        callback(null, new Empty());
+      },
       getWorkItems: (call: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>) => {
         call.once("cancelled", () => call.end());
+        hooks?.onStream?.(call);
         call.write(new pb.WorkItem().setHealthping(new pb.HealthPing()));
         firstStream.resolve(call);
       },
@@ -54,6 +64,7 @@ describe("Worker response retries over gRPC", () => {
     });
     worker = new TaskHubGrpcWorker({
       hostAddress: `127.0.0.1:${port}`,
+      metadataGenerator: hooks?.metadataGenerator,
       logger,
       shutdownTimeoutMs: 100,
       options: {
@@ -78,6 +89,76 @@ describe("Worker response retries over gRPC", () => {
     await worker.start();
     return withTimeout(firstStream.promise, 5000);
   }
+
+  it("keeps the originating stream's cookie across reconnects and response retries", async () => {
+    const releaseFirst = deferred();
+    const firstStarted = deferred();
+    activity.mockImplementationOnce(async () => {
+      firstStarted.resolve();
+      await releaseFirst.promise;
+      return 42;
+    });
+    const secondFinished = deferred();
+    const firstFinished = deferred();
+    const attempts = new Map<string, grpc.Metadata[]>();
+    const intake: grpc.Metadata[] = [];
+    const hello: grpc.Metadata[] = [];
+    const generated = new grpc.Metadata();
+    generated.set("authorization", "test-auth");
+    generated.set("cookie", "user=original");
+
+    try {
+      const first = await start(
+        (call, callback) => {
+          const token = call.request.getCompletiontoken();
+          const received = attempts.get(token) ?? [];
+          received.push(call.metadata);
+          attempts.set(token, received);
+          if (token === "first" && received.length === 1) {
+            call.sendMetadata(new grpc.Metadata());
+            callback({ code: grpc.status.UNAVAILABLE, message: "try again" });
+          } else {
+            callback(null, new pb.CompleteTaskResponse());
+            (token === "first" ? firstFinished : secondFinished).resolve();
+          }
+        },
+        {
+          metadataGenerator: async () => generated,
+          onHello: (metadata) => hello.push(metadata),
+          onStream(call) {
+            intake.push(call.metadata);
+            const name = intake.length === 1 ? "first" : "second";
+            const headers = new grpc.Metadata();
+            headers.add("set-cookie", `route=${name}; HttpOnly; Path=/`);
+            headers.add("set-cookie", "private=ignored; Secure; Path=/");
+            headers.set("response-only", "not-for-replay");
+            call.sendMetadata(headers);
+            if (name === "second") call.write(workItem().setCompletiontoken(name));
+          },
+        },
+      );
+      first.write(workItem().setCompletiontoken("first"));
+      await withTimeout(firstStarted.promise, 5000);
+      first.end();
+      await withTimeout(secondFinished.promise, 5000);
+      releaseFirst.resolve();
+      await withTimeout(firstFinished.promise, 5000);
+      expect(attempts.get("first")?.map((m) => m.get("cookie"))).toEqual([
+        ["user=original; route=first"],
+        ["user=original; route=first"],
+      ]);
+      expect(attempts.get("second")?.map((m) => m.get("cookie"))).toEqual([["user=original; route=second"]]);
+      expect([...hello, ...intake].map((m) => m.get("cookie"))).toEqual(Array(4).fill(["user=original"]));
+      for (const m of [...attempts.values()].flat()) {
+        expect(m.get("authorization")).toEqual(["test-auth"]);
+        expect(m.get("response-only")).toEqual([]);
+      }
+      expect(generated.get("cookie")).toEqual(["user=original"]);
+      expect(activity).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseFirst.resolve();
+    }
+  });
 
   function workItem() {
     return new pb.WorkItem()

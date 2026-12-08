@@ -3,12 +3,13 @@
 
 import * as stubs from "../proto/orchestrator_service_grpc_pb";
 import * as grpc from "@grpc/grpc-js";
+import { responseCookies } from "../utils/response-cookies";
 
 export class GrpcClient {
   private readonly _hostAddress: string;
   private readonly _tls: boolean;
   private readonly _options: grpc.ChannelOptions;
-  private readonly _credentials?: grpc.ChannelCredentials;
+  private readonly _credentials: grpc.ChannelCredentials;
   private _stub: stubs.TaskHubSidecarServiceClient;
 
   /**
@@ -28,7 +29,7 @@ export class GrpcClient {
     this._hostAddress = hostAddress;
     this._tls = useTLS;
     this._options = this._generateChannelOptions(options);
-    this._credentials = credentials;
+    this._credentials = credentials ?? this._generateCredentials();
     this._stub = this._generateClient();
   }
 
@@ -36,9 +37,47 @@ export class GrpcClient {
     return this._stub;
   }
 
+  /** A non-owning stub for follow-up calls from this stream, sharing the original channel and credentials. */
+  withResponseCookies(
+    headers: grpc.Metadata,
+    stream: grpc.ClientReadableStream<unknown>,
+    requestPath: string,
+  ): stubs.TaskHubSidecarServiceClient {
+    const options: grpc.ClientOptions = this._options;
+    // Custom dispatch can change the channel or authority per call. Don't guess the cookie origin in that case.
+    if (
+      !headers.get("set-cookie").length ||
+      options.channelOverride ||
+      options.channelFactoryOverride ||
+      options.callInvocationTransformer ||
+      options.interceptors?.length ||
+      options.interceptor_providers?.length
+    ) {
+      return this._stub;
+    }
+
+    // Use the logical HTTP authority, not the IP of the resolved subchannel (or a CONNECT proxy).
+    const target = this._hostAddress.replace(/^(?:dns|ipv[46]):(?:\/\/[^/]*\/)?/, "");
+    const authority =
+      options["grpc.default_authority"] || (/^ipv[46]:/.test(this._hostAddress) ? target.split(",")[0] : target);
+    const decorate = responseCookies(
+      headers,
+      authority,
+      stream.getAuthContext()?.transportSecurityType === "ssl",
+      requestPath,
+    );
+    if (!decorate) return this._stub;
+    return new stubs.TaskHubSidecarServiceClient(this._hostAddress, this._credentials, {
+      channelOverride: this._stub.getChannel(),
+      callInvocationTransformer: (call) => ({
+        ...call,
+        metadata: decorate(call.metadata, call.methodDefinition.path),
+      }),
+    });
+  }
+
   _generateClient(): stubs.TaskHubSidecarServiceClient {
-    const channelCreds = this._credentials ?? this._generateCredentials();
-    return new stubs.TaskHubSidecarServiceClient(this._hostAddress, channelCreds, this._options);
+    return new stubs.TaskHubSidecarServiceClient(this._hostAddress, this._credentials, this._options);
   }
 
   _generateCredentials(): grpc.ChannelCredentials {

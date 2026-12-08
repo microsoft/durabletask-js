@@ -33,7 +33,7 @@ function consumeStream(
 ): Promise<StreamResult> {
   return (worker as any)._consumeWorkItemStream(
     stream as unknown as grpc.ClientReadableStream<pb.WorkItem>,
-    {} as stubs.TaskHubSidecarServiceClient,
+    { stub: {} as stubs.TaskHubSidecarServiceClient },
     signal,
     onFirstMessage,
   );

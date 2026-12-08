@@ -525,7 +525,7 @@ export class TaskHubGrpcWorker {
         this._responseStream = stream;
         WorkerLogs.workerConnected(this._logger, this._hostAddress ?? "localhost:4001");
 
-        const result = await this._consumeWorkItemStream(stream, client.stub, signal, () => {
+        const result = await this._consumeWorkItemStream(stream, client, signal, () => {
           consecutiveChannelFailures = 0;
           this._backoff.reset();
         });
@@ -634,7 +634,7 @@ export class TaskHubGrpcWorker {
 
   private _consumeWorkItemStream(
     stream: grpc.ClientReadableStream<pb.WorkItem>,
-    stub: stubs.TaskHubSidecarServiceClient,
+    client: GrpcClient,
     signal: AbortSignal | undefined,
     onFirstMessage: () => void,
   ): Promise<WorkItemStreamResult> {
@@ -699,6 +699,10 @@ export class TaskHubGrpcWorker {
         finish({ outcome: "shutdown", firstMessageObserved }, undefined, false);
       };
 
+      let workItemStub = client.stub;
+      stream.once("metadata", (headers: grpc.Metadata) => {
+        workItemStub = client.withResponseCookies(headers, stream, stubs.TaskHubSidecarServiceService.getWorkItems.path);
+      });
       stream.on("data", (workItem: pb.WorkItem) => {
         if (streamTerminated || signal?.aborted || this._stopWorker) {
           return;
@@ -708,7 +712,7 @@ export class TaskHubGrpcWorker {
           firstMessageObserved = true;
           onFirstMessage();
         }
-        this._dispatchWorkItem(workItem, stub);
+        this._dispatchWorkItem(workItem, workItemStub);
       });
       stream.on("end", () => {
         finish({ outcome: "gracefulDrain", firstMessageObserved }, undefined, false);
