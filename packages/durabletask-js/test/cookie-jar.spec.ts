@@ -6,7 +6,8 @@ import { Empty } from "google-protobuf/google/protobuf/empty_pb";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
 import { GrpcClient } from "../src/client/client-grpc";
-import { WorkerCookieJar, withWorkerCookieJar } from "../src/utils/worker-cookies";
+import { TaskHubGrpcClient } from "../src/client/client";
+import { CookieJar, withCookieJar } from "../src/utils/cookie-jar";
 import { TaskHubGrpcWorker, TaskHubGrpcWorkerOptions } from "../src/worker/task-hub-grpc-worker";
 
 const HOST = "backend.example.com";
@@ -19,11 +20,11 @@ async function until(condition: () => boolean) {
   }
 }
 
-describe("WorkerCookieJar", () => {
+describe("CookieJar", () => {
   const path = "/TaskHubSidecarService/Hello";
 
   it("sends a learned cookie and replaces it by name and path", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("affinity=a; Path=/", path);
     jar.learn("other=b", path);
     jar.learn("affinity=c; Path=/", path);
@@ -31,7 +32,7 @@ describe("WorkerCookieJar", () => {
   });
 
   it("deletes with Max-Age=0 and with a past Expires", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("a=1; Path=/", path);
     jar.learn("b=2; Path=/", path);
     jar.learn("a=1; Path=/; Max-Age=0", path);
@@ -40,30 +41,30 @@ describe("WorkerCookieJar", () => {
   });
 
   it("applies a set followed by a delete in arrival order", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("a=1; Path=/", path);
     jar.learn("a=1; Path=/; Max-Age=0", path);
     expect(jar.header(path)).toBeUndefined();
   });
 
   it("holds back a Secure cookie on a plaintext channel", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("a=1; Path=/; Secure", path);
     expect(jar.header(path)).toBeUndefined();
-    const secureJar = new WorkerCookieJar(HOST, true);
+    const secureJar = new CookieJar(HOST, true);
     secureJar.learn("a=1; Path=/; Secure", path);
     expect(secureJar.header(path)).toBe("a=1");
   });
 
   it("scopes a cookie to its path", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("a=1; Path=/TaskHubSidecarService", path);
     expect(jar.header("/TaskHubSidecarService/GetWorkItems")).toBe("a=1");
     expect(jar.header("/TaskHubSidecarServiceOther/Hello")).toBeUndefined();
   });
 
   it("uses the request directory as the default path", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn("a=1", "/pkg.Service/Hello");
     expect(jar.header("/pkg.Service/Complete")).toBe("a=1");
     expect(jar.header("/other.Service/Complete")).toBeUndefined();
@@ -76,76 +77,81 @@ describe("WorkerCookieJar", () => {
     ["Domain=end.backend.example.com", false],
     ["Domain=com.", false],
   ])("handles %s", (attribute, accepted) => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn(`a=1; Path=/; ${attribute}`, path);
     expect(jar.header(path)).toBe(accepted ? "a=1" : undefined);
   });
 
   it("does not match a domain suffix on an IP address", () => {
-    const jar = new WorkerCookieJar("10.0.0.1", false);
+    const jar = new CookieJar("10.0.0.1", false);
     jar.learn("a=1; Path=/; Domain=0.0.1", path);
     expect(jar.header(path)).toBeUndefined();
   });
 
   it.each(["=1", "no-equals", "bad name=1", "a=b c", 'a="x', "a=\u00e9"])("ignores the invalid cookie %j", (cookie) => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn(cookie, path);
     expect(jar.header(path)).toBeUndefined();
   });
   it("keeps a quoted value as the backend sent it", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn('affinity="silo-a"; Path=/', path);
     expect(jar.header(path)).toBe('affinity="silo-a"');
   });
 
   it("drops the oldest cookie over the limit and ignores an oversized one", () => {
-    const jar = new WorkerCookieJar(HOST, false);
+    const jar = new CookieJar(HOST, false);
     jar.learn(`big=${"x".repeat(4096)}; Path=/`, path);
     expect(jar.header(path)).toBeUndefined();
     for (let i = 0; i < 60; i++) jar.learn(`c${i}=v; Path=/`, path);
-    const names = jar.header(path)!.split("; ").map((pair) => pair.split("=")[0]);
+    const names = jar
+      .header(path)!
+      .split("; ")
+      .map((pair) => pair.split("=")[0]);
     expect(names).toHaveLength(50);
     expect(names[0]).toBe("c10");
     expect(names[49]).toBe("c59");
   });
 });
 
-describe("withWorkerCookieJar", () => {
-  it.each([
-    "ipv4:127.0.0.1:443",
-    "ipv6:[::1]:443",
-    "unix:/tmp/socket",
-    "xds:///service",
-    "dns:///",
-  ])("adds no jar for %s", (target) => {
-    expect(withWorkerCookieJar(undefined, target, true)).toBeUndefined();
-  });
+describe("withCookieJar", () => {
+  it.each(["ipv4:127.0.0.1:443", "ipv6:[::1]:443", "unix:/tmp/socket", "xds:///service", "dns:///"])(
+    "adds no jar for %s",
+    (target) => {
+      expect(withCookieJar(undefined, target, true)).toBeUndefined();
+    },
+  );
 
   it("appends to interceptors or to interceptor_providers, never both", () => {
     const existing: grpc.Interceptor = (options, next) => new grpc.InterceptingCall(next(options));
-    const withInterceptors = withWorkerCookieJar({ interceptors: [existing] }, `${HOST}:443`, true)!;
+    const withInterceptors = withCookieJar({ interceptors: [existing] }, `${HOST}:443`, true)!;
     expect(withInterceptors.interceptors).toHaveLength(2);
     expect(withInterceptors.interceptors![0]).toBe(existing);
     expect(withInterceptors.interceptor_providers).toBeUndefined();
 
-    const withProviders = withWorkerCookieJar({ interceptor_providers: [() => existing] }, `${HOST}:443`, true)!;
+    const withProviders = withCookieJar({ interceptor_providers: [() => existing] }, `${HOST}:443`, true)!;
     expect(withProviders.interceptor_providers).toHaveLength(2);
     expect(withProviders.interceptors).toBeUndefined();
   });
 });
 
-describe("Worker cookie replay over gRPC", () => {
+describe("Cookie replay over gRPC", () => {
   let server: grpc.Server;
   let workers: TaskHubGrpcWorker[];
+  let clients: TaskHubGrpcClient[];
 
   beforeEach(() => {
     server = new grpc.Server();
     workers = [];
+    clients = [];
   });
 
   afterEach(async () => {
     try {
-      await Promise.all(workers.filter((worker) => worker["_isRunning"]).map((worker) => worker.stop()));
+      await Promise.all([
+        ...workers.filter((worker) => worker["_isRunning"]).map((worker) => worker.stop()),
+        ...clients.map((client) => client.stop()),
+      ]);
     } finally {
       server.forceShutdown();
     }
@@ -196,6 +202,17 @@ describe("Worker cookie replay over gRPC", () => {
         }
         callback(null, new pb.CompleteTaskResponse());
       },
+      getInstance: (
+        call: grpc.ServerUnaryCall<pb.GetInstanceRequest, pb.GetInstanceResponse>,
+        callback: grpc.sendUnaryData<pb.GetInstanceResponse>,
+      ) => {
+        record("getInstance", call);
+        callback(null, new pb.GetInstanceResponse());
+      },
+      streamInstanceHistory: (call: grpc.ServerWritableStream<pb.StreamInstanceHistoryRequest, pb.HistoryChunk>) => {
+        record("streamInstanceHistory", call);
+        call.end();
+      },
     });
     const port = await new Promise<number>((resolve, reject) => {
       server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, boundPort) =>
@@ -216,6 +233,12 @@ describe("Worker cookie replay over gRPC", () => {
     worker.addNamedActivity("answer", () => 42);
     workers.push(worker);
     return worker;
+  }
+
+  function newClient(port: number) {
+    const client = new TaskHubGrpcClient({ hostAddress: `localhost:${port}` });
+    clients.push(client);
+    return client;
   }
 
   function activityWorkItem() {
@@ -255,7 +278,10 @@ describe("Worker cookie replay over gRPC", () => {
   });
 
   it("learns a cookie from the trailers of a failed completion and sends it on the retry", async () => {
-    const backend = await serve({ initialCookies: helloSetsAffinity, trailerCookieOnFirstFailure: "affinity=silo-b; Path=/" });
+    const backend = await serve({
+      initialCookies: helloSetsAffinity,
+      trailerCookieOnFirstFailure: "affinity=silo-b; Path=/",
+    });
     await runOneActivity(newWorker(backend.port), backend, 2);
 
     expect(backend.cookies("completeActivityTask")).toEqual([["affinity=silo-a"], ["affinity=silo-b"]]);
@@ -263,7 +289,8 @@ describe("Worker cookie replay over gRPC", () => {
 
   it("stops sending a cookie after the backend expires it", async () => {
     const backend = await serve({
-      initialCookies: (method) => (method === "hello" ? [AFFINITY] : method === "getWorkItems" ? ["affinity=; Path=/; Max-Age=0"] : []),
+      initialCookies: (method) =>
+        method === "hello" ? [AFFINITY] : method === "getWorkItems" ? ["affinity=; Path=/; Max-Age=0"] : [],
     });
     await runOneActivity(newWorker(backend.port), backend);
 
@@ -272,7 +299,9 @@ describe("Worker cookie replay over gRPC", () => {
   });
 
   it("does not send a Secure cookie over a plaintext channel", async () => {
-    const backend = await serve({ initialCookies: (method) => (method === "hello" ? ["affinity=silo-a; Path=/; Secure"] : []) });
+    const backend = await serve({
+      initialCookies: (method) => (method === "hello" ? ["affinity=silo-a; Path=/; Secure"] : []),
+    });
     await runOneActivity(newWorker(backend.port), backend);
 
     expect(backend.cookies("getWorkItems")).toEqual([[]]);
@@ -302,7 +331,9 @@ describe("Worker cookie replay over gRPC", () => {
 
   it("does not share cookies between workers", async () => {
     let hellos = 0;
-    const backend = await serve({ initialCookies: (method) => (method === "hello" && ++hellos === 1 ? [AFFINITY] : []) });
+    const backend = await serve({
+      initialCookies: (method) => (method === "hello" && ++hellos === 1 ? [AFFINITY] : []),
+    });
     await newWorker(backend.port).start();
     await until(() => backend.streams.length === 1);
     await newWorker(backend.port).start();
@@ -324,5 +355,24 @@ describe("Worker cookie replay over gRPC", () => {
 
     expect(backend.cookies("getWorkItems")).toEqual([["mine=1"]]);
     expect(backend.cookies("completeActivityTask")).toEqual([["mine=1"]]);
+  });
+
+  it("replays a cookie learned on one client call to the next, and keeps it per client", async () => {
+    const backend = await serve({ initialCookies: (method) => (method === "getInstance" ? [AFFINITY] : []) });
+    const first = newClient(backend.port);
+    await first.getOrchestrationState("a");
+    await first.getOrchestrationState("a");
+    await newClient(backend.port).getOrchestrationState("a");
+
+    expect(backend.cookies("getInstance")).toEqual([[], ["affinity=silo-a"], []]);
+  });
+
+  it("learns a cookie that a client stream sets only in its headers", async () => {
+    const backend = await serve({ initialCookies: (method) => (method === "streamInstanceHistory" ? [AFFINITY] : []) });
+    const client = newClient(backend.port);
+    await client.getOrchestrationHistory("a");
+    await client.getOrchestrationState("a");
+
+    expect(backend.cookies("getInstance")).toEqual([["affinity=silo-a"]]);
   });
 });

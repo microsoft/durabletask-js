@@ -38,7 +38,7 @@ function pathMatches(requestPath: string, cookiePath: string): boolean {
  *
  * The jar only ever serves the one host it was built for, so a cookie cannot reach another host.
  */
-export class WorkerCookieJar {
+export class CookieJar {
   // shortcut: no public-suffix check or ordering by path length, and cookies are keyed by name and
   // path only (a host-only and a Domain cookie of the same name replace each other). The backend is
   // one trusted host that sets a few cookies. Revisit if a backend sets several with one name.
@@ -120,13 +120,15 @@ function cookieHost(hostAddress: string, options: grpc.ChannelOptions | undefine
   }
 }
 
-function cookieInterceptor(jar: WorkerCookieJar): grpc.Interceptor {
+function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
   return (options, nextCall) => {
     const path = options.method_definition.path;
     return new grpc.InterceptingCall(nextCall(options), {
       start: (metadata, listener, next) => {
         // shortcut: a call that carries its own cookie header wins and the jar is neither read nor
         // updated for it, instead of merging by name. Revisit if a caller needs both.
+        // shortcut: cookies that a CallCredentials adds are merged after interceptors run, so one with
+        // the same name as a jar cookie is sent twice. Revisit if credentials start to set cookies.
         const useJar = metadata.get(COOKIE).length === 0;
         const cookie = useJar ? jar.header(path) : undefined;
         if (cookie) {
@@ -145,6 +147,8 @@ function cookieInterceptor(jar: WorkerCookieJar): grpc.Interceptor {
             learn(received);
             forward(received);
           },
+          // shortcut: grpc-js retries run below interceptors, so a cookie set only by a failed attempt that
+          // is retried transparently is not seen here. Revisit if a backend sets cookies on such failures.
           onReceiveStatus: (status, forward) => {
             learn(status.metadata);
             forward(status);
@@ -156,10 +160,10 @@ function cookieInterceptor(jar: WorkerCookieJar): grpc.Interceptor {
 }
 
 /**
- * Adds one cookie jar to a worker's channel options. Every channel the worker creates from the
- * returned options, including the ones it recreates after a failure, shares that jar.
+ * Adds one cookie jar to a client's or worker's channel options. Every channel created from the
+ * returned options, including the ones a worker recreates after a failure, shares that jar.
  */
-export function withWorkerCookieJar(
+export function withCookieJar(
   options: grpc.ChannelOptions | undefined,
   hostAddress: string | undefined,
   secure: boolean,
@@ -167,7 +171,7 @@ export function withWorkerCookieJar(
   const host = hostAddress === undefined ? undefined : cookieHost(hostAddress, options);
   if (host === undefined) return options;
 
-  const interceptor = cookieInterceptor(new WorkerCookieJar(host, secure));
+  const interceptor = cookieInterceptor(new CookieJar(host, secure));
   // grpc-js rejects options that set both lists. The jar goes last so it also sees the caller's metadata.
   if (options?.interceptor_providers) {
     return { ...options, interceptor_providers: [...options.interceptor_providers, () => interceptor] };
