@@ -1,0 +1,312 @@
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Licensed under the MIT License.
+
+import * as grpc from "@grpc/grpc-js";
+import { Empty } from "google-protobuf/google/protobuf/empty_pb";
+import * as pb from "../src/proto/orchestrator_service_pb";
+import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
+import { GrpcClient } from "../src/client/client-grpc";
+import { WorkerCookieJar, withWorkerCookieJar } from "../src/utils/worker-cookies";
+import { TaskHubGrpcWorker, TaskHubGrpcWorkerOptions } from "../src/worker/task-hub-grpc-worker";
+
+const HOST = "backend.example.com";
+
+async function until(condition: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the condition");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("WorkerCookieJar", () => {
+  const path = "/TaskHubSidecarService/Hello";
+
+  it("sends a learned cookie and replaces it by name and path", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("affinity=a; Path=/", path);
+    jar.learn("other=b", path);
+    jar.learn("affinity=c; Path=/", path);
+    expect(jar.header(path)).toBe("affinity=c; other=b");
+  });
+
+  it("deletes with Max-Age=0 and with a past Expires", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("a=1; Path=/", path);
+    jar.learn("b=2; Path=/", path);
+    jar.learn("a=1; Path=/; Max-Age=0", path);
+    jar.learn("b=2; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT", path);
+    expect(jar.header(path)).toBeUndefined();
+  });
+
+  it("applies a set followed by a delete in arrival order", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("a=1; Path=/", path);
+    jar.learn("a=1; Path=/; Max-Age=0", path);
+    expect(jar.header(path)).toBeUndefined();
+  });
+
+  it("holds back a Secure cookie on a plaintext channel", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("a=1; Path=/; Secure", path);
+    expect(jar.header(path)).toBeUndefined();
+    const secureJar = new WorkerCookieJar(HOST, true);
+    secureJar.learn("a=1; Path=/; Secure", path);
+    expect(secureJar.header(path)).toBe("a=1");
+  });
+
+  it("scopes a cookie to its path", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("a=1; Path=/TaskHubSidecarService", path);
+    expect(jar.header("/TaskHubSidecarService/GetWorkItems")).toBe("a=1");
+    expect(jar.header("/TaskHubSidecarServiceOther/Hello")).toBeUndefined();
+  });
+
+  it("uses the request directory as the default path", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn("a=1", "/pkg.Service/Hello");
+    expect(jar.header("/pkg.Service/Complete")).toBe("a=1");
+    expect(jar.header("/other.Service/Complete")).toBeUndefined();
+  });
+
+  it.each([
+    ["Domain=backend.example.com", true],
+    ["Domain=.Example.com", true],
+    ["Domain=other.example.org", false],
+    ["Domain=end.backend.example.com", false],
+    ["Domain=com.", false],
+  ])("handles %s", (attribute, accepted) => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn(`a=1; Path=/; ${attribute}`, path);
+    expect(jar.header(path)).toBe(accepted ? "a=1" : undefined);
+  });
+
+  it("does not match a domain suffix on an IP address", () => {
+    const jar = new WorkerCookieJar("10.0.0.1", false);
+    jar.learn("a=1; Path=/; Domain=0.0.1", path);
+    expect(jar.header(path)).toBeUndefined();
+  });
+
+  it.each(["=1", "no-equals", "bad name=1", "a=b c", 'a="x', "a=\u00e9"])("ignores the invalid cookie %j", (cookie) => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn(cookie, path);
+    expect(jar.header(path)).toBeUndefined();
+  });
+});
+
+describe("withWorkerCookieJar", () => {
+  it.each([
+    "ipv4:127.0.0.1:443",
+    "ipv6:[::1]:443",
+    "unix:/tmp/socket",
+    "xds:///service",
+    "dns:///",
+  ])("adds no jar for %s", (target) => {
+    expect(withWorkerCookieJar(undefined, target, true)).toBeUndefined();
+  });
+
+  it("appends to interceptors or to interceptor_providers, never both", () => {
+    const existing: grpc.Interceptor = (options, next) => new grpc.InterceptingCall(next(options));
+    const withInterceptors = withWorkerCookieJar({ interceptors: [existing] }, `${HOST}:443`, true)!;
+    expect(withInterceptors.interceptors).toHaveLength(2);
+    expect(withInterceptors.interceptors![0]).toBe(existing);
+    expect(withInterceptors.interceptor_providers).toBeUndefined();
+
+    const withProviders = withWorkerCookieJar({ interceptor_providers: [() => existing] }, `${HOST}:443`, true)!;
+    expect(withProviders.interceptor_providers).toHaveLength(2);
+    expect(withProviders.interceptors).toBeUndefined();
+  });
+});
+
+describe("Worker cookie replay over gRPC", () => {
+  let server: grpc.Server;
+  let workers: TaskHubGrpcWorker[];
+
+  beforeEach(() => {
+    server = new grpc.Server();
+    workers = [];
+  });
+
+  afterEach(async () => {
+    try {
+      await Promise.all(workers.filter((worker) => worker["_isRunning"]).map((worker) => worker.stop()));
+    } finally {
+      server.forceShutdown();
+    }
+  });
+
+  interface Seen {
+    method: string;
+    cookie: string[];
+  }
+
+  interface ServeOptions {
+    initialCookies?: (method: string) => string[];
+    // Fails the first completion with INTERNAL (the worker retries it) and sets this cookie in the trailers.
+    trailerCookieOnFirstFailure?: string;
+  }
+
+  async function serve({ initialCookies = () => [], trailerCookieOnFirstFailure }: ServeOptions = {}) {
+    const seen: Seen[] = [];
+    const streams: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>[] = [];
+    let failed = false;
+    const record = (method: string, call: { metadata: grpc.Metadata; sendMetadata: (md: grpc.Metadata) => void }) => {
+      seen.push({ method, cookie: call.metadata.get("cookie").map(String) });
+      const metadata = new grpc.Metadata();
+      for (const cookie of initialCookies(method)) metadata.add("set-cookie", cookie);
+      call.sendMetadata(metadata);
+    };
+    server.addService(stubs.TaskHubSidecarServiceService, {
+      hello: (call: grpc.ServerUnaryCall<Empty, Empty>, callback: grpc.sendUnaryData<Empty>) => {
+        record("hello", call);
+        callback(null, new Empty());
+      },
+      getWorkItems: (call: grpc.ServerWritableStream<pb.GetWorkItemsRequest, pb.WorkItem>) => {
+        record("getWorkItems", call);
+        call.once("cancelled", () => call.end());
+        streams.push(call);
+      },
+      completeActivityTask: (
+        call: grpc.ServerUnaryCall<pb.ActivityResponse, pb.CompleteTaskResponse>,
+        callback: grpc.sendUnaryData<pb.CompleteTaskResponse>,
+      ) => {
+        record("completeActivityTask", call);
+        if (trailerCookieOnFirstFailure && !failed) {
+          failed = true;
+          const trailers = new grpc.Metadata();
+          trailers.add("set-cookie", trailerCookieOnFirstFailure);
+          callback({ code: grpc.status.INTERNAL, details: "retry" }, null, trailers);
+          return;
+        }
+        callback(null, new pb.CompleteTaskResponse());
+      },
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, boundPort) =>
+        error ? reject(error) : resolve(boundPort),
+      );
+    });
+    const cookies = (method: string) => seen.filter((call) => call.method === method).map((call) => call.cookie);
+    return { seen, streams, port, cookies };
+  }
+
+  function newWorker(port: number, extra: TaskHubGrpcWorkerOptions = {}) {
+    const worker = new TaskHubGrpcWorker({
+      hostAddress: `localhost:${port}`,
+      logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
+      shutdownTimeoutMs: 100,
+      ...extra,
+    });
+    worker.addNamedActivity("answer", () => 42);
+    workers.push(worker);
+    return worker;
+  }
+
+  function activityWorkItem() {
+    return new pb.WorkItem()
+      .setCompletiontoken("token")
+      .setActivityrequest(
+        new pb.ActivityRequest()
+          .setName("answer")
+          .setTaskid(1)
+          .setOrchestrationinstance(new pb.OrchestrationInstance().setInstanceid("instance")),
+      );
+  }
+
+  // Starts the worker, dispatches one activity and waits for the expected number of completion calls.
+  async function runOneActivity(
+    worker: TaskHubGrpcWorker,
+    backend: Awaited<ReturnType<typeof serve>>,
+    completions = 1,
+  ) {
+    const streamsBefore = backend.streams.length;
+    await worker.start();
+    await until(() => backend.streams.length > streamsBefore);
+    backend.streams[backend.streams.length - 1].write(activityWorkItem());
+    await until(() => backend.cookies("completeActivityTask").length >= completions);
+  }
+
+  const AFFINITY = "affinity=silo-a; Path=/; HttpOnly";
+  const helloSetsAffinity = (method: string) => (method === "hello" ? [AFFINITY] : []);
+
+  it("replays the cookie set on Hello to the work-item stream and to completions", async () => {
+    const backend = await serve({ initialCookies: helloSetsAffinity });
+    await runOneActivity(newWorker(backend.port), backend);
+
+    expect(backend.cookies("hello")).toEqual([[]]);
+    expect(backend.cookies("getWorkItems")).toEqual([["affinity=silo-a"]]);
+    expect(backend.cookies("completeActivityTask")).toEqual([["affinity=silo-a"]]);
+  });
+
+  it("learns a cookie from the trailers of a failed completion and sends it on the retry", async () => {
+    const backend = await serve({ initialCookies: helloSetsAffinity, trailerCookieOnFirstFailure: "affinity=silo-b; Path=/" });
+    await runOneActivity(newWorker(backend.port), backend, 2);
+
+    expect(backend.cookies("completeActivityTask")).toEqual([["affinity=silo-a"], ["affinity=silo-b"]]);
+  });
+
+  it("stops sending a cookie after the backend expires it", async () => {
+    const backend = await serve({
+      initialCookies: (method) => (method === "hello" ? [AFFINITY] : method === "getWorkItems" ? ["affinity=; Path=/; Max-Age=0"] : []),
+    });
+    await runOneActivity(newWorker(backend.port), backend);
+
+    expect(backend.cookies("getWorkItems")).toEqual([["affinity=silo-a"]]);
+    expect(backend.cookies("completeActivityTask")).toEqual([[]]);
+  });
+
+  it("does not send a Secure cookie over a plaintext channel", async () => {
+    const backend = await serve({ initialCookies: (method) => (method === "hello" ? ["affinity=silo-a; Path=/; Secure"] : []) });
+    await runOneActivity(newWorker(backend.port), backend);
+
+    expect(backend.cookies("getWorkItems")).toEqual([[]]);
+    expect(backend.cookies("completeActivityTask")).toEqual([[]]);
+  });
+
+  it("keeps the cookie when the worker recreates its channel", async () => {
+    const backend = await serve({ initialCookies: helloSetsAffinity });
+    const worker = newWorker(backend.port);
+    await runOneActivity(worker, backend);
+
+    // Same options the worker spreads into a recreated channel.
+    const client = new GrpcClient(`localhost:${backend.port}`, {
+      ...worker["_grpcChannelOptions"],
+      "grpc.use_local_subchannel_pool": 1,
+    });
+    try {
+      await new Promise<void>((resolve, reject) =>
+        client.stub.hello(new Empty(), (error) => (error ? reject(error) : resolve())),
+      );
+    } finally {
+      client.stub.close();
+    }
+
+    expect(backend.cookies("hello")).toEqual([[], ["affinity=silo-a"]]);
+  });
+
+  it("does not share cookies between workers", async () => {
+    let hellos = 0;
+    const backend = await serve({ initialCookies: (method) => (method === "hello" && ++hellos === 1 ? [AFFINITY] : []) });
+    await newWorker(backend.port).start();
+    await until(() => backend.streams.length === 1);
+    await newWorker(backend.port).start();
+    await until(() => backend.streams.length === 2);
+
+    expect(backend.cookies("getWorkItems")).toEqual([["affinity=silo-a"], []]);
+  });
+
+  it("leaves the call alone when the caller sets its own cookie metadata", async () => {
+    const backend = await serve({ initialCookies: helloSetsAffinity });
+    const worker = newWorker(backend.port, {
+      metadataGenerator: async () => {
+        const metadata = new grpc.Metadata();
+        metadata.set("cookie", "mine=1");
+        return metadata;
+      },
+    });
+    await runOneActivity(worker, backend);
+
+    expect(backend.cookies("getWorkItems")).toEqual([["mine=1"]]);
+    expect(backend.cookies("completeActivityTask")).toEqual([["mine=1"]]);
+  });
+});

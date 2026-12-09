@@ -49,6 +49,12 @@
 
 ### Fixes
 
+- Keep a worker's calls on the backend that dispatched its work: the worker now keeps one cookie
+  jar for its lifetime, learns `Set-Cookie` from backend responses (including after a reconnect),
+  and replays the cookie on later calls, as the .NET SDK does. Without it, load balancers that
+  route by cookie (for example Azure App Service) can send `CompleteActivityTask` and similar
+  calls to a different node. Cookies are not logged, and a call that sets its own `cookie` metadata
+  is left unchanged.
 - Scope reserved payload-cleanup version exemptions and filters to their task kind, preserving
   customer tasks with reserved names in another category and their configured versions.
 - Validate malformed v2 cleanup tokens before store I/O; use `InvalidPayloadTokenError` for
