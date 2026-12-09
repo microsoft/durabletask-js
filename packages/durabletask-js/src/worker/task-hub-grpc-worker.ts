@@ -30,6 +30,7 @@ import { PayloadStorageOptions } from "../payloads/payload-store";
 import { PayloadProcessor } from "../payloads/payload-processor";
 import { readPayloadHistory, PayloadHydrationError } from "../payloads/history-stream";
 import { registerPayloadPurge, withPayloadPurgeFilters, isPayloadPurgeTask } from "../payloads/purge-worker";
+import { withCookieJar } from "../utils/cookie-jar";
 import * as WorkerLogs from "./logs";
 import { ConcurrencyOptions, ResolvedConcurrencyOptions, resolveConcurrencyOptions } from "./concurrency-options";
 import {
@@ -230,7 +231,13 @@ export class TaskHubGrpcWorker {
     this._registry = new Registry();
     this._hostAddress = resolvedHostAddress;
     this._tls = resolvedUseTLS;
-    this._grpcChannelOptions = resolvedOptions;
+    // One cookie jar for the worker's lifetime, so unary completions return the backend's affinity cookie
+    // even though they use a different HTTP/2 stream (and, after a failure, a different channel).
+    this._grpcChannelOptions = withCookieJar(
+      resolvedOptions,
+      resolvedHostAddress ?? "localhost:4001",
+      resolvedCredentials?._isSecure() ?? !!resolvedUseTLS,
+    );
     this._grpcChannelCredentials = resolvedCredentials;
     this._metadataGenerator = resolvedMetadataGenerator;
     this._responseStream = null;
