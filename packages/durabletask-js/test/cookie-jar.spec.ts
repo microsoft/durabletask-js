@@ -301,6 +301,29 @@ describe("Cookie replay over gRPC", () => {
     expect(backend.cookies("completeActivityTask")).toEqual([["affinity=silo-a"]]);
   });
 
+  it("does not replay or learn cookies when a call overrides the host", async () => {
+    let helloCount = 0;
+    const backend = await serve({
+      initialCookies: () => (helloCount++ === 1 ? ["other-host=secret; Path=/"] : [AFFINITY]),
+    });
+    const address = `localhost:${backend.port}`;
+    const client = new GrpcClient(address, withCookieJar(undefined, address, false)!);
+    const hello = (options: grpc.CallOptions = {}) =>
+      new Promise<void>((resolve, reject) =>
+        client.stub.hello(new Empty(), new grpc.Metadata(), options, (error) => (error ? reject(error) : resolve())),
+      );
+
+    try {
+      await hello();
+      await hello({ host: "other.example.com" });
+      await hello();
+    } finally {
+      client.stub.close();
+    }
+
+    expect(backend.cookies("hello")).toEqual([[], [], ["affinity=silo-a"]]);
+  });
+
   it("learns a cookie from the trailers of a failed completion and sends it on the retry", async () => {
     const backend = await serve({
       initialCookies: helloSetsAffinity,

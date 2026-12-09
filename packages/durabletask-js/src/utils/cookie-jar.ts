@@ -139,8 +139,12 @@ function cookieHost(hostAddress: string, options: grpc.ChannelOptions | undefine
   }
 }
 
-function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
+function cookieInterceptor(jar: CookieJar, host: string): grpc.Interceptor {
   return (options, nextCall) => {
+    if (options.host !== undefined && cookieHost(options.host, undefined) !== host) {
+      return new grpc.InterceptingCall(nextCall(options));
+    }
+
     const path = options.method_definition.path;
     return new grpc.InterceptingCall(nextCall(options), {
       start: (metadata, listener, next) => {
@@ -180,7 +184,8 @@ function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
  * Adds one cookie jar to a client's or worker's channel options. Every channel created from the
  * returned options, including the ones a worker recreates after a failure, shares that jar.
  * A caller that supplies its own channel, channel factory or call transformer gets no jar, because
- * those can send a call somewhere other than the host the jar was built for.
+ * those can send a call somewhere other than the host the jar was built for. Calls that override
+ * the per-call host to another hostname bypass the jar too.
  */
 export function withCookieJar(
   options: grpc.ChannelOptions | undefined,
@@ -191,7 +196,7 @@ export function withCookieJar(
   const custom = options?.channelOverride || options?.channelFactoryOverride || options?.callInvocationTransformer;
   if (host === undefined || custom) return options;
 
-  const interceptor = cookieInterceptor(new CookieJar(host, secure));
+  const interceptor = cookieInterceptor(new CookieJar(host, secure), host);
   // grpc-js rejects options that set both lists. The jar goes last so it also sees the caller's metadata.
   if (options?.interceptor_providers?.length) {
     return { ...options, interceptor_providers: [...options.interceptor_providers, () => interceptor] };
