@@ -28,7 +28,7 @@ describe("CookieJar", () => {
     jar.learn("affinity=a; Path=/", path);
     jar.learn("other=b", path);
     jar.learn("affinity=c; Path=/", path);
-    expect(jar.header(path)).toBe("affinity=c; other=b");
+    expect(jar.header(path)?.split("; ").sort()).toEqual(["affinity=c", "other=b"]);
   });
 
   it("deletes with Max-Age=0 and with a past Expires", () => {
@@ -111,6 +111,40 @@ describe("CookieJar", () => {
     expect(names).toHaveLength(20);
     expect(names[0]).toBe("c10");
     expect(names[19]).toBe("c29");
+  });
+
+  it("evicts the least recently set cookie, not one the backend refreshed", () => {
+    const jar = new CookieJar(HOST, false);
+    for (let i = 0; i < 20; i++) jar.learn(`c${i}=v; Path=/`, path);
+
+    // Refreshing at the limit evicts nothing.
+    jar.learn("c0=new; Path=/", path);
+    let pairs = jar.header(path)!.split("; ");
+    expect(pairs).toHaveLength(20);
+    expect(pairs).toContain("c0=new");
+    expect(pairs).toContain("c1=v");
+
+    // A new cookie then evicts c1, the oldest cookie that was not refreshed.
+    jar.learn("c20=v; Path=/", path);
+    pairs = jar.header(path)!.split("; ");
+    expect(pairs).toHaveLength(20);
+    expect(new Set(pairs).size).toBe(20);
+    expect(pairs).toContain("c0=new");
+    expect(pairs).toContain("c20=v");
+    expect(pairs).not.toContain("c1=v");
+  });
+
+  it("does not re-add a cookie whose refresh expires it", () => {
+    const jar = new CookieJar(HOST, false);
+    for (let i = 0; i < 20; i++) jar.learn(`c${i}=v; Path=/`, path);
+    jar.learn("c5=v; Path=/; Max-Age=0", path);
+    jar.learn("c20=v; Path=/", path);
+
+    const pairs = jar.header(path)!.split("; ");
+    expect(pairs).toHaveLength(20);
+    expect(pairs).not.toContain("c5=v");
+    expect(pairs).toContain("c0=v");
+    expect(pairs).toContain("c20=v");
   });
 
   it("leaves out the cookies the caller names itself", () => {

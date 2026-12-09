@@ -106,13 +106,12 @@ export class CookieJar {
     if (maxAgeSeconds !== undefined) expiresAt = Date.now() + maxAgeSeconds * 1000;
 
     const key = `${name}\0${path}`;
-    if (expiresAt !== undefined && expiresAt <= Date.now()) {
-      this._cookies.delete(key);
-    } else {
-      this._cookies.set(key, { name, value, path, secure, expiresAt });
-      // Over the limit, drop the cookie that was added first.
-      if (this._cookies.size > MAX_COOKIES) this._cookies.delete(this._cookies.keys().next().value as string);
-    }
+    // Delete first, so a refreshed cookie moves to the end of the Map and is the last to be evicted.
+    this._cookies.delete(key);
+    if (expiresAt !== undefined && expiresAt <= Date.now()) return;
+    // At the limit, drop the cookie that was set least recently.
+    if (this._cookies.size >= MAX_COOKIES) this._cookies.delete(this._cookies.keys().next().value as string);
+    this._cookies.set(key, { name, value, path, secure, expiresAt });
   }
 }
 
