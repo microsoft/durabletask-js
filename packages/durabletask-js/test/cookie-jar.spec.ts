@@ -103,18 +103,28 @@ describe("CookieJar", () => {
     const jar = new CookieJar(HOST, false);
     jar.learn(`big=${"x".repeat(4096)}; Path=/`, path);
     expect(jar.header(path)).toBeUndefined();
-    for (let i = 0; i < 60; i++) jar.learn(`c${i}=v; Path=/`, path);
+    for (let i = 0; i < 30; i++) jar.learn(`c${i}=v; Path=/`, path);
     const names = jar
       .header(path)!
       .split("; ")
       .map((pair) => pair.split("=")[0]);
-    expect(names).toHaveLength(50);
+    expect(names).toHaveLength(20);
     expect(names[0]).toBe("c10");
-    expect(names[49]).toBe("c59");
+    expect(names[19]).toBe("c29");
+  });
+
+  it("leaves out the cookies the caller names itself", () => {
+    const jar = new CookieJar(HOST, false);
+    jar.learn("affinity=silo-a; Path=/", path);
+    jar.learn("other=1; Path=/", path);
+    expect(jar.header(path, new Set(["affinity"]))).toBe("other=1");
+    expect(jar.header(path, new Set(["affinity", "other"]))).toBeUndefined();
   });
 });
 
 describe("withCookieJar", () => {
+  const existing: grpc.Interceptor = (options, next) => new grpc.InterceptingCall(next(options));
+
   it.each(["ipv4:127.0.0.1:443", "ipv6:[::1]:443", "unix:/tmp/socket", "xds:///service", "dns:///"])(
     "adds no jar for %s",
     (target) => {
@@ -122,8 +132,15 @@ describe("withCookieJar", () => {
     },
   );
 
+  it.each(["channelOverride", "channelFactoryOverride", "callInvocationTransformer"])(
+    "adds no jar when the caller sets %s, because the call may go to another host",
+    (name) => {
+      const options = { [name]: () => undefined };
+      expect(withCookieJar(options, `${HOST}:443`, true)).toBe(options);
+    },
+  );
+
   it("appends to interceptors or to interceptor_providers, never both", () => {
-    const existing: grpc.Interceptor = (options, next) => new grpc.InterceptingCall(next(options));
     const withInterceptors = withCookieJar({ interceptors: [existing] }, `${HOST}:443`, true)!;
     expect(withInterceptors.interceptors).toHaveLength(2);
     expect(withInterceptors.interceptors![0]).toBe(existing);
@@ -132,6 +149,13 @@ describe("withCookieJar", () => {
     const withProviders = withCookieJar({ interceptor_providers: [() => existing] }, `${HOST}:443`, true)!;
     expect(withProviders.interceptor_providers).toHaveLength(2);
     expect(withProviders.interceptors).toBeUndefined();
+  });
+
+  it("appends to interceptors when interceptor_providers is empty", () => {
+    const options = withCookieJar({ interceptor_providers: [], interceptors: [existing] }, `${HOST}:443`, true)!;
+    expect(options.interceptors).toHaveLength(2);
+    // grpc-js throws when both lists have entries.
+    new grpc.Client(`${HOST}:443`, grpc.credentials.createInsecure(), options).close();
   });
 });
 
@@ -342,19 +366,24 @@ describe("Cookie replay over gRPC", () => {
     expect(backend.cookies("getWorkItems")).toEqual([["affinity=silo-a"], []]);
   });
 
-  it("leaves the call alone when the caller sets its own cookie metadata", async () => {
+  it.each([
+    ["keeps the caller's cookie and adds the jar's", "mine=1", "mine=1; affinity=silo-a"],
+    ["lets the caller's cookie win over a jar cookie of the same name", "affinity=mine", "affinity=mine"],
+  ])("%s", async (_title, callerCookie, expected) => {
     const backend = await serve({ initialCookies: helloSetsAffinity });
     const worker = newWorker(backend.port, {
       metadataGenerator: async () => {
         const metadata = new grpc.Metadata();
-        metadata.set("cookie", "mine=1");
+        metadata.set("cookie", callerCookie);
         return metadata;
       },
     });
     await runOneActivity(worker, backend);
 
-    expect(backend.cookies("getWorkItems")).toEqual([["mine=1"]]);
-    expect(backend.cookies("completeActivityTask")).toEqual([["mine=1"]]);
+    // The jar still learns from Hello, although the caller set a cookie of its own.
+    expect(backend.cookies("hello")).toEqual([[callerCookie]]);
+    expect(backend.cookies("getWorkItems")).toEqual([[expected]]);
+    expect(backend.cookies("completeActivityTask")).toEqual([[expected]]);
   });
 
   it("replays a cookie learned on one client call to the next, and keeps it per client", async () => {

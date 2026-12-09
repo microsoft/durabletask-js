@@ -13,9 +13,11 @@ const NON_HOST_TARGET = /^(ipv4|ipv6|unix|unix-abstract|vsock|xds):/i;
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const COOKIE_OCTETS = String.raw`[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*`;
 const COOKIE_VALUE = new RegExp(`^(?:"${COOKIE_OCTETS}"|${COOKIE_OCTETS})$`);
-// Limits in the range browsers and .NET's CookieContainer use. A backend that keeps setting new
-// cookies must not grow the `cookie` header until every call fails.
-const MAX_COOKIES = 50;
+// The limits of .NET's CookieContainer: 20 cookies per host and 4096 bytes per cookie, so a backend
+// that keeps setting new cookies cannot grow the jar without bound.
+// shortcut: the whole `cookie` header is not capped either, as in .NET, so a backend that sets 20 cookies of
+// nearly 4096 bytes would break its own calls. Revisit if a backend is not trusted to set small cookies.
+const MAX_COOKIES = 20;
 const MAX_COOKIE_LENGTH = 4096;
 
 interface StoredCookie {
@@ -49,14 +51,21 @@ export class CookieJar {
     private readonly _secure: boolean,
   ) {}
 
-  /** The `cookie` header value for a call to `requestPath`, or undefined when no cookie applies. */
-  header(requestPath: string): string | undefined {
+  /**
+   * The `cookie` header value for a call to `requestPath`, or undefined when no cookie applies.
+   * Cookies named in `exclude` are left out, because the caller sets them itself.
+   */
+  header(requestPath: string, exclude?: ReadonlySet<string>): string | undefined {
     const now = Date.now();
     const pairs: string[] = [];
     for (const [key, cookie] of this._cookies) {
       if (cookie.expiresAt !== undefined && cookie.expiresAt <= now) {
         this._cookies.delete(key);
-      } else if ((this._secure || !cookie.secure) && pathMatches(requestPath, cookie.path)) {
+      } else if (
+        (this._secure || !cookie.secure) &&
+        !exclude?.has(cookie.name) &&
+        pathMatches(requestPath, cookie.path)
+      ) {
         pairs.push(`${cookie.name}=${cookie.value}`);
       }
     }
@@ -107,6 +116,16 @@ export class CookieJar {
   }
 }
 
+/** The names of the cookies in the `cookie` header values a caller set. */
+function cookieNames(values: grpc.MetadataValue[]): Set<string> {
+  const names = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    for (const pair of value.split(";")) names.add(pair.split("=", 1)[0].trim());
+  }
+  return names;
+}
+
 /** The host the server sees, or undefined when there is no host name to scope cookies to. */
 function cookieHost(hostAddress: string, options: grpc.ChannelOptions | undefined): string | undefined {
   const authority: unknown = options?.["grpc.default_authority"];
@@ -125,19 +144,16 @@ function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
     const path = options.method_definition.path;
     return new grpc.InterceptingCall(nextCall(options), {
       start: (metadata, listener, next) => {
-        // shortcut: a call that carries its own cookie header wins and the jar is neither read nor
-        // updated for it, instead of merging by name. Revisit if a caller needs both.
+        // A cookie the caller sets by name wins, and the jar adds the others.
         // shortcut: cookies that a CallCredentials adds are merged after interceptors run, so one with
         // the same name as a jar cookie is sent twice. Revisit if credentials start to set cookies.
-        const useJar = metadata.get(COOKIE).length === 0;
-        const cookie = useJar ? jar.header(path) : undefined;
+        const cookie = jar.header(path, cookieNames(metadata.get(COOKIE)));
         if (cookie) {
           metadata = metadata.clone();
-          metadata.set(COOKIE, cookie);
+          metadata.add(COOKIE, cookie);
         }
         // One header at a time, in the order they arrive, so a later delete beats an earlier set.
         const learn = (received?: grpc.Metadata) => {
-          if (!useJar) return;
           for (const value of received?.get(SET_COOKIE) ?? []) {
             if (typeof value === "string") jar.learn(value, path);
           }
@@ -147,8 +163,9 @@ function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
             learn(received);
             forward(received);
           },
-          // shortcut: grpc-js retries run below interceptors, so a cookie set only by a failed attempt that
-          // is retried transparently is not seen here. Revisit if a backend sets cookies on such failures.
+          // shortcut: grpc-js retries run below interceptors, so a retried call reuses the cookie of its first
+          // attempt, and a cookie set only by an attempt that is retried is not seen here. The next call
+          // carries what the last attempt set. Revisit if a backend sets cookies on failures it retries.
           onReceiveStatus: (status, forward) => {
             learn(status.metadata);
             forward(status);
@@ -162,6 +179,8 @@ function cookieInterceptor(jar: CookieJar): grpc.Interceptor {
 /**
  * Adds one cookie jar to a client's or worker's channel options. Every channel created from the
  * returned options, including the ones a worker recreates after a failure, shares that jar.
+ * A caller that supplies its own channel, channel factory or call transformer gets no jar, because
+ * those can send a call somewhere other than the host the jar was built for.
  */
 export function withCookieJar(
   options: grpc.ChannelOptions | undefined,
@@ -169,11 +188,12 @@ export function withCookieJar(
   secure: boolean,
 ): grpc.ChannelOptions | undefined {
   const host = hostAddress === undefined ? undefined : cookieHost(hostAddress, options);
-  if (host === undefined) return options;
+  const custom = options?.channelOverride || options?.channelFactoryOverride || options?.callInvocationTransformer;
+  if (host === undefined || custom) return options;
 
   const interceptor = cookieInterceptor(new CookieJar(host, secure));
   // grpc-js rejects options that set both lists. The jar goes last so it also sees the caller's metadata.
-  if (options?.interceptor_providers) {
+  if (options?.interceptor_providers?.length) {
     return { ...options, interceptor_providers: [...options.interceptor_providers, () => interceptor] };
   }
   return { ...options, interceptors: [...(options?.interceptors ?? []), interceptor] };
