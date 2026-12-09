@@ -92,6 +92,22 @@ describe("WorkerCookieJar", () => {
     jar.learn(cookie, path);
     expect(jar.header(path)).toBeUndefined();
   });
+  it("keeps a quoted value as the backend sent it", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn('affinity="silo-a"; Path=/', path);
+    expect(jar.header(path)).toBe('affinity="silo-a"');
+  });
+
+  it("drops the oldest cookie over the limit and ignores an oversized one", () => {
+    const jar = new WorkerCookieJar(HOST, false);
+    jar.learn(`big=${"x".repeat(4096)}; Path=/`, path);
+    expect(jar.header(path)).toBeUndefined();
+    for (let i = 0; i < 60; i++) jar.learn(`c${i}=v; Path=/`, path);
+    const names = jar.header(path)!.split("; ").map((pair) => pair.split("=")[0]);
+    expect(names).toHaveLength(50);
+    expect(names[0]).toBe("c10");
+    expect(names[49]).toBe("c59");
+  });
 });
 
 describe("withWorkerCookieJar", () => {

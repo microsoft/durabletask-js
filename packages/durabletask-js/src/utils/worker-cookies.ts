@@ -11,7 +11,12 @@ const NON_HOST_TARGET = /^(ipv4|ipv6|unix|unix-abstract|vsock|xds):/i;
 // A cookie name is an HTTP token and a value is cookie-octets (RFC 6265). Anything else
 // would make grpc-js Metadata throw when the cookie is sent back.
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*$/;
+const COOKIE_OCTETS = String.raw`[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*`;
+const COOKIE_VALUE = new RegExp(`^(?:"${COOKIE_OCTETS}"|${COOKIE_OCTETS})$`);
+// Limits in the range browsers and .NET's CookieContainer use. A backend that keeps setting new
+// cookies must not grow the `cookie` header until every call fails.
+const MAX_COOKIES = 50;
+const MAX_COOKIE_LENGTH = 4096;
 
 interface StoredCookie {
   name: string;
@@ -34,8 +39,9 @@ function pathMatches(requestPath: string, cookiePath: string): boolean {
  * The jar only ever serves the one host it was built for, so a cookie cannot reach another host.
  */
 export class WorkerCookieJar {
-  // shortcut: no public-suffix check, size limit or ordering by path length; the backend is one
-  // trusted host that sets a few cookies. Revisit if a backend sets many.
+  // shortcut: no public-suffix check or ordering by path length, and cookies are keyed by name and
+  // path only (a host-only and a Domain cookie of the same name replace each other). The backend is
+  // one trusted host that sets a few cookies. Revisit if a backend sets several with one name.
   private readonly _cookies = new Map<string, StoredCookie>();
 
   constructor(
@@ -64,7 +70,7 @@ export class WorkerCookieJar {
     if (separator < 1) return;
     const name = pair.slice(0, separator).trim();
     const value = pair.slice(separator + 1).trim();
-    if (!COOKIE_NAME.test(name) || !COOKIE_VALUE.test(value)) return;
+    if (!COOKIE_NAME.test(name) || !COOKIE_VALUE.test(value) || name.length + value.length > MAX_COOKIE_LENGTH) return;
 
     const slash = requestPath.lastIndexOf("/");
     let path = slash > 0 ? requestPath.slice(0, slash) : "/";
@@ -95,6 +101,8 @@ export class WorkerCookieJar {
       this._cookies.delete(key);
     } else {
       this._cookies.set(key, { name, value, path, secure, expiresAt });
+      // Over the limit, drop the cookie that was added first.
+      if (this._cookies.size > MAX_COOKIES) this._cookies.delete(this._cookies.keys().next().value as string);
     }
   }
 }
