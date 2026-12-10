@@ -22,6 +22,7 @@ import { PurgeInstanceCriteria } from "../orchestration/orchestration-purge-crit
 import { PurgeInstanceOptions } from "../orchestration/orchestration-purge-options";
 import { TerminateInstanceOptions, isTerminateInstanceOptions } from "../orchestration/orchestration-terminate-options";
 import { callWithMetadata, getMetadata, MetadataGenerator } from "../utils/grpc-helper.util";
+import { withCookieJar } from "../utils/cookie-jar";
 import { OrchestrationQuery, ListInstanceIdsOptions, DEFAULT_PAGE_SIZE } from "../orchestration/orchestration-query";
 import { Page, AsyncPageable, createAsyncPageable } from "../orchestration/page";
 import { convertFailureDetails } from "../utils/failure-details.util";
@@ -159,7 +160,14 @@ export class TaskHubGrpcClient {
       resolvedLogger = logger;
     }
 
-    this._stub = new GrpcClient(resolvedHostAddress, resolvedOptions, resolvedUseTLS, resolvedCredentials).stub;
+    // One cookie jar for the client's lifetime, so every call returns the backend's affinity cookie
+    // (for example Azure App Service's ARRAffinity), as the .NET SDK does.
+    const channelOptions = withCookieJar(
+      resolvedOptions,
+      resolvedHostAddress ?? "localhost:4001",
+      resolvedCredentials?._isSecure() ?? !!resolvedUseTLS,
+    );
+    this._stub = new GrpcClient(resolvedHostAddress, channelOptions, resolvedUseTLS, resolvedCredentials).stub;
     this._metadataGenerator = resolvedMetadataGenerator;
     this._logger = resolvedLogger ?? new ConsoleLogger();
     this._defaultVersion = resolvedDefaultVersion;

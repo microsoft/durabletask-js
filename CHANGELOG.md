@@ -51,6 +51,15 @@
 
 - Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
   be confirmed, drain and reconnect only the affected work-item stream.
+- Keep a client's and a worker's calls on the backend that served them: each client and worker now
+  keeps one cookie jar for its lifetime, learns `Set-Cookie` from backend responses (including after
+  a worker reconnects), and replays the cookie on later calls, as the .NET SDK does. Without it,
+  load balancers that route by cookie (for example Azure App Service) can send
+  `CompleteActivityTask` and similar calls to a different node. The jar keeps at most 20 cookies of
+  4096 bytes each, and cookies are not logged. A cookie that a call sets itself is sent as given and
+  the jar adds only its other cookies. No jar is added when `channelOverride`,
+  `channelFactoryOverride` or `callInvocationTransformer` is set, because those calls may go to
+  another host.
 - Scope reserved payload-cleanup version exemptions and filters to their task kind, preserving
   customer tasks with reserved names in another category and their configured versions.
 - Validate malformed v2 cleanup tokens before store I/O; use `InvalidPayloadTokenError` for

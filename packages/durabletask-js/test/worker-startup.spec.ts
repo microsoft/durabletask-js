@@ -535,7 +535,12 @@ describe("TaskHubGrpcWorker startup", () => {
     await failStream(streams[0]);
     await failStream(streams[1]);
 
-    expect(clientOptions).toEqual([
+    // The cookie interceptor is one shared jar: every client the worker builds must get the same one.
+    const interceptors = clientOptions.map((o) => o.interceptors);
+    expect(interceptors[0]).toHaveLength(1);
+    expect(interceptors[1]?.[0]).toBe(interceptors[0]?.[0]);
+    expect(interceptors[2]?.[0]).toBe(interceptors[0]?.[0]);
+    expect(clientOptions.map(({ interceptors: _ignored, ...rest }) => rest)).toEqual([
       { "grpc.keepalive_time_ms": 1234 },
       {
         "grpc.keepalive_time_ms": 1234,
