@@ -196,4 +196,12 @@ describe("DurableTaskAzureManagedWorkerBuilder", () => {
       expect((worker as any)._channelRecreateFailureThreshold).toBe(3);
     });
   });
+
+  it("enables abandonment recovery by default and lets a deployment opt out", () => {
+    const builder = createAzureManagedWorkerBuilder(ENDPOINT, TASKHUB, null);
+    const defaultWorker = builder.build();
+    const optedOutWorker = builder.reconnectOnUnconfirmedAbandonment(false).build();
+    expect(defaultWorker["_reconnectOnUnconfirmedAbandonment"]).toBe(true);
+    expect(optedOutWorker["_reconnectOnUnconfirmedAbandonment"]).toBe(false);
+  });
 });

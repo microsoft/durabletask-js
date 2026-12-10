@@ -49,6 +49,8 @@
 
 ### Fixes
 
+- Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
+  be confirmed, drain and reconnect only the affected work-item stream.
 - Keep a client's and a worker's calls on the backend that served them: each client and worker now
   keeps one cookie jar for its lifetime, learns `Set-Cookie` from backend responses (including after
   a worker reconnects), and replays the cookie on later calls, as the .NET SDK does. Without it,

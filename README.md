@@ -190,7 +190,8 @@ do not use `0` to disable a work-item kind.
 Omitted values default to 100 times `os.availableParallelism()`. Values must be non-negative
 safe integers; `0` is forwarded unchanged. Values above the protocol's signed 32-bit range
 are capped at `2147483647` on the wire. The same three hints are sent on initial and
-reconnected work-item streams.
+reconnected work-item streams. These are per-stream hints, not a process-wide cap: a
+replacement stream advertises the full hints even if a handler from the old stream is still running.
 
 You can find more samples in the [examples/azure-managed](./examples/azure-managed) directory.
 
@@ -206,6 +207,34 @@ The policy follows the .NET worker: up to ten SDK sends for `UNAVAILABLE`, `UNKN
 cap before adding 0-20% jitter. Permanent errors and exhausted attempts use the existing
 error logs. Configured gRPC transport retries remain enabled, so ten SDK sends can involve
 more than ten network attempts.
+
+Workers built with the AzureManaged builder try to abandon the delivery if completion fails. If
+abandonment also fails, health pings alone cannot release the delivery: the worker pauses
+that stream and waits for already-dispatched handlers, including their settlement RPCs.
+The first unconfirmed abandonment starts a single 30-second deadline. Heartbeat expiry
+cannot interrupt this drain; if the heartbeat expires first, normal silent-disconnect
+recovery applies. Explicit shutdown can interrupt either path. Deliveries still buffered
+by Node are not dispatched during the drain. On disconnect, the Scheduler can redeliver
+outstanding work. An accepted abandon leaves the stream open. A stale completion can return
+`NOT_FOUND`, but a missing hub or masked authorization failure can return the same status.
+The worker still attempts abandonment; `NOT_FOUND` on abandon does not confirm release.
+The worker does not rerun work locally or cancel a
+long-running activity during recovery; after the deadline, it can overlap a redelivery.
+Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedAbandonment`
+is set to `true`. Opt in only if disconnect releases outstanding deliveries and stale
+completion tokens are rejected.
+
+The ten-send limit applies to one RPC retry sequence, **not** to the number of times DTS
+can deliver the work. For example, an activity can perform a side effect and return a result
+that is always too large to send. Even if abandonment succeeds every time, the backend
+can redeliver the activity on the same stream and repeat that side effect. Reconnect backoff
+does not limit these executions. Make side effects idempotent and investigate repeated
+settlement errors; for a confirmed size limit, reduce or externalize the result rather
+than assuming every `RESOURCE_EXHAUSTED` is a permanent payload error.
+
+Workers can be upgraded independently; only upgraded workers recover their own streams.
+See [rolling out AzureManaged worker recovery](packages/durabletask-js-azuremanaged/README.md#rolling-out-worker-stream-recovery)
+for the package upgrade order and opt-out.
 
 `stop()` cancels all response RPCs, including the initial send, and retry backoff using
 the worker run's signal captured when the work item was dispatched. This applies equally
