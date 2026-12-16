@@ -116,7 +116,8 @@ To get started, install the npm packages:
 npm install @microsoft/durabletask-js @microsoft/durabletask-js-azuremanaged
 ```
 
-You can then use the following code to define a simple "Hello, cities" durable orchestration.
+Core SDK orchestrators can use `function*` or `async function*`. In both forms, `yield` durable
+tasks so the runtime can suspend and resume the orchestration, as in this "Hello, cities" example.
 
 ```typescript
 import { ActivityContext, OrchestrationContext, TOrchestrator } from "@microsoft/durabletask-js";

@@ -49,6 +49,8 @@
 
 ### Fixes
 
+- Run synchronous `function*` orchestrators through the same task scheduling and replay path as
+  `async function*` instead of completing with `{}` without executing their bodies.
 - Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
   be confirmed, drain and reconnect only the affected work-item stream.
 - Keep a client's and a worker's calls on the backend that served them: each client and worker now
