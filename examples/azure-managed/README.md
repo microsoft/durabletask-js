@@ -222,7 +222,7 @@ create_orchestration:dataPipelineOrchestrator  (PRODUCER)
 
 ## Prerequisites
 
-- **Node.js ≥ 22** (required by the monorepo)
+- **Node.js 22.x or ≥ 24** for the monorepo
 - **Docker** (for the DTS Emulator and Jaeger)
 - **npm** (for installing dependencies)
 

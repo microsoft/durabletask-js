@@ -1,0 +1,18 @@
+{
+  "name": "durabletask-js-grpc-tools",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": "^22.0.0 || >=24.0.0"
+  },
+  "devDependencies": {
+    "grpc_tools_node_protoc_ts": "^5.3.3",
+    "grpc-tools": "^1.13.1"
+  },
+  "overrides": {
+    "grpc-tools": {
+      "@mapbox/node-pre-gyp": "https://codeload.github.com/mapbox/node-pre-gyp/tar.gz/3134dbcf11ad8e0b1cee751694ee45d275544237"
+    },
+    "handlebars": "^4.7.10"
+  }
+}

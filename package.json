@@ -27,11 +27,11 @@
     "pretty": "prettier --list-different \"**/*.{ts,tsx,js,jsx,json,md}\"",
     "pretty-fix": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
     "download-proto": "./scripts/download-proto.sh",
-    "generate-grpc": "./tools/generate-grpc-javascript.sh ./packages/durabletask-js/src/proto",
+    "generate-grpc": "node tools/generate-grpc-javascript.js",
     "example": "ts-node --swc"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.0.0 || >=24.0.0"
   },
   "repository": {
     "type": "git",
@@ -52,8 +52,6 @@
     "dotenv": "^17.2.3",
     "eslint": "^9.39.2",
     "globals": "^16.2.0",
-    "grpc_tools_node_protoc_ts": "^5.3.3",
-    "grpc-tools": "^1.13.1",
     "husky": "^8.0.1",
     "jest": "^30.5.2",
     "lint-staged": "^15.2.7",
@@ -70,9 +68,6 @@
   },
   "overrides": {
     "glob@>=10 <15": "^14.0.9",
-    "grpc-tools": {
-      "@mapbox/node-pre-gyp": "https://codeload.github.com/mapbox/node-pre-gyp/tar.gz/3134dbcf11ad8e0b1cee751694ee45d275544237"
-    },
     "handlebars": "^4.7.10",
     "minimatch@>=9 <12": "^11.0.8"
   }

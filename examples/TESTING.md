@@ -5,7 +5,7 @@ This guide explains how to test the entity examples (`entity-counter` and `entit
 ## Prerequisites
 
 1. Docker installed and running
-2. Node.js 22+ installed (as specified in package.json)
+2. Node.js 22.x or 24 and later for the repository workspace
 3. Dependencies installed: `npm install` in the repository root
 
 ## Step 1: Start the DTS Emulator

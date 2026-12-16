@@ -99,8 +99,8 @@ Protobuf definitions live in `internal/protocol/`. Generated JavaScript stubs (n
 TypeScript) provide the gRPC message types. A helper layer converts between protobuf
 messages and SDK types (history events, orchestrator actions).
 
-**Generated proto files should never be manually edited.** They're rebuilt from the proto
-definitions using `grpc_tools_node_protoc`.
+**Generated proto files should never be manually edited.** Builds use the checked-in files.
+To regenerate them, run `npm ci --prefix tools` and then `npm run generate-grpc`.
 
 ---
 
@@ -340,7 +340,7 @@ The registry is frozen once the worker begins processing.
 ## Key Design Constraints to Respect
 
 1. **No new dependencies** without careful consideration — this is a core SDK
-2. **Node.js >= 22 required** — the engines field enforces this
+2. **Node.js >= 22 for SDK consumers** — use Node.js 22.x or >= 24 for the Jest 30 workspace
 3. **Single-threaded execution** — no locking primitives; correctness depends on not
    yielding to the event loop during replay processing
 4. **Pre-1.0 API** — public API surface is still evolving but changes should be deliberate
