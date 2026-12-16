@@ -23,10 +23,7 @@ jobs:
             inputs:
                 workingFile: .npmrc
 
-          # Install all workspace dependencies.
-          # --ignore-scripts skips dependency lifecycle scripts so grpc-tools
-          # (codegen-only, unused by the build) does not download a native
-          # binary from node-precompiled-binaries.grpc.io
+          # Build from the checked-in gRPC bindings. The optional tools install is not a workspace.
           - script: npm ci --ignore-scripts
             displayName: "npm ci"
           

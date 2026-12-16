@@ -543,19 +543,24 @@ You can find the full entity samples at [examples/entity-counter](./examples/ent
 
 ## Obtaining the Protobuf definitions
 
-This project utilizes protobuf definitions from [durabletask-protobuf](https://github.com/microsoft/durabletask-protobuf). To download the latest proto files, run:
+Normal builds and tests use the checked-in gRPC bindings. To regenerate them from
+`internal/protocol/protos/`, run these commands from the repository root:
 
 ```sh
-npm run download-proto
-```
-
-This will download the proto files to `internal/durabletask-protobuf/protos/`. Once the proto files are available, the corresponding TypeScript source code can be regenerated using:
-
-```sh
+npm ci --prefix tools --registry="$(npm config get registry)"
 npm run generate-grpc
 ```
 
+With `--prefix tools`, npm skips the root `.npmrc`. The `--registry` option
+passes the root project's registry to the tools install.
+
+To update `orchestrator_service.proto` from [durabletask-protobuf](https://github.com/microsoft/durabletask-protobuf),
+run `npm run download-proto` before regenerating. See [code generation](./tools/README.md) for prerequisites.
+
 ## Contributing
+
+Use Node.js 22.x or 24 and later for this workspace. Jest 30 excludes Node.js 23;
+the published SDKs still support Node.js 22 and later.
 
 This project welcomes contributions and suggestions. Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
