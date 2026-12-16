@@ -251,7 +251,7 @@ Key test utilities:
 
 ### Test Conventions
 
-- Framework: Jest 29 with `ts-jest`
+- Framework: Jest 30 with `ts-jest`
 - File naming: `.spec.ts` suffix
 - Protobuf test helpers: factory functions create `HistoryEvent` instances without a sidecar
 - Three tiers: unit tests (no sidecar), e2e with sidecar, e2e with Azure
