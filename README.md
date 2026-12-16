@@ -37,12 +37,16 @@ opt-in through `client.setLargePayloadAutoPurge(true)` and requires a supporting
 Single-instance purges now route ordinary/entity IDs correctly even without payload storage.
 See the package's [configuration, interoperability, and cleanup contract](./packages/durabletask-js-azureblob/README.md).
 
-Workers abandon acquired queue work items when payload downloads or unconverted output storage/size
-checks fail. Release is awaited with bounded gRPC retries and the original work item's cancellation
-signal; release failures are logged, and shutdown prevents late sends. Permanent activity and
-orchestration output failures still produce non-retriable failed completions. Tokenless host APIs
-(`processOrchestratorRequest` and `processEntityBatchRequest`) instead reject with the original
-unconverted storage error so the host can apply its own retry policy.
+Permanent output storage or size-limit failures produce non-retriable activity and orchestration
+failures. For entity batches (V1/V2), the worker restores the original state or payload reference,
+discards outgoing actions, and replaces successes with non-retriable operation failures. Existing
+operation failures are preserved.
+
+Workers abandon acquired queue work items on payload download failures or transient upload errors.
+Release is awaited with bounded gRPC retries and the original work item's cancellation signal;
+release failures are logged, and shutdown prevents late sends. For these errors, tokenless host APIs
+(`processOrchestratorRequest` and `processEntityBatchRequest`) reject with the original storage
+error so the host can apply its own retry policy.
 
 All unary client operations share the same payload and metadata pipeline. Only actual scheduler
 RPC failures enter operation-specific error translation or retry; storage and metadata errors

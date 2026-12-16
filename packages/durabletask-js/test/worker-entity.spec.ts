@@ -5,9 +5,11 @@ import { TaskHubGrpcWorker } from "../src/worker/task-hub-grpc-worker";
 import { TaskEntity } from "../src/entities/task-entity";
 import { ITaskEntity, EntityFactory } from "../src/entities/task-entity";
 import { TaskEntityOperation } from "../src/entities/task-entity-operation";
+import { PayloadStorageException, PayloadStore } from "../src/payloads/payload-store";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
 import { NoOpLogger } from "../src/types/logger.type";
+import { StringValue } from "google-protobuf/google/protobuf/wrappers_pb";
 
 /**
  * Test entity for worker tests.
@@ -36,14 +38,23 @@ function createMockStub(): {
   let capturedResult: pb.EntityBatchResult | null = null;
 
   const stub = {
-    completeEntityTask: (
-      result: pb.EntityBatchResult,
-      metadata: any,
-      callback: (err: any, res: any) => void,
-    ) => {
-      capturedResult = result;
-      callback(null, {});
-    },
+    completeEntityTask: jest.fn(
+      (
+        result: pb.EntityBatchResult,
+        _metadata: unknown,
+        callback: (err: null, res: pb.CompleteTaskResponse) => void,
+      ) => {
+        capturedResult = result;
+        callback(null, new pb.CompleteTaskResponse());
+      },
+    ),
+    abandonTaskEntityWorkItem: jest.fn(
+      (
+        _request: pb.AbandonEntityTaskRequest,
+        _metadata: unknown,
+        callback: (err: null, res: pb.AbandonEntityTaskResponse) => void,
+      ) => callback(null, new pb.AbandonEntityTaskResponse()),
+    ),
   } as unknown as stubs.TaskHubSidecarServiceClient;
 
   return {
@@ -328,6 +339,169 @@ describe("TaskHubGrpcWorker", () => {
 
       // Both should be cleaned up
       expect(pendingWorkItems.size).toBe(0);
+    });
+  });
+
+  describe("Entity payload failures", () => {
+    class Store extends PayloadStore {
+      upload = jest.fn(async () => "payload:uploaded");
+      download = jest.fn(async () => "1");
+      isKnownPayloadToken(value: string): boolean {
+        return value.startsWith("payload:");
+      }
+    }
+
+    function setup() {
+      const store = new Store();
+      const worker = new TaskHubGrpcWorker({
+        logger: new NoOpLogger(),
+        payloads: { store, thresholdBytes: 1, maxPayloadBytes: 64 },
+      });
+      return { worker, store, sidecar: createMockStub() };
+    }
+
+    function called(name: string) {
+      return new pb.HistoryEvent().setEntityoperationcalled(
+        new pb.EntityOperationCalledEvent()
+          .setOperation(name)
+          .setRequestid(name)
+          .setParentinstanceid(new StringValue().setValue("caller"))
+          .setParentexecutionid(new StringValue().setValue("execution")),
+      );
+    }
+
+    it.each(["state", "result", "signal", "orchestration"])(
+      "rolls back a V2 batch with an oversized %s and preserves operation correlation",
+      async (field) => {
+        const { worker, store, sidecar } = setup();
+        const large = "x".repeat(128);
+        const run = jest.fn(({ name, state, context }: TaskEntityOperation) => {
+          if (name === "fail") throw new RangeError("operation failed");
+          const count = state.getState<number>()! + 1;
+          state.setState(name === "large" && field === "state" ? large : count);
+          if (name === "increment") return count;
+          context.signalEntity(context.id, "notify", field === "signal" ? large : count);
+          context.scheduleNewOrchestration("flow", field === "orchestration" ? large : count, { instanceId: "child" });
+          return field === "result" ? large : count;
+        });
+        worker.addNamedEntity("counter", () => ({ run }));
+        const request = createEntityRequestV2("counter", "key").setEntitystate(
+          new StringValue().setValue("payload:prior"),
+        );
+        request.addOperationrequests(called("large"));
+        request.addOperationrequests(called("fail"));
+
+        await worker["_executeEntityV2"](request, COMPLETION_TOKEN, sidecar.stub);
+
+        expect(run).toHaveBeenCalledTimes(3);
+        expect(store.download).toHaveBeenCalledTimes(1);
+        expect(store.upload).not.toHaveBeenCalled();
+        expect(sidecar.stub.abandonTaskEntityWorkItem).not.toHaveBeenCalled();
+        expect(sidecar.stub.completeEntityTask).toHaveBeenCalledTimes(1);
+        const response = sidecar.capturedResult!;
+        expect(response.getCompletiontoken()).toBe(COMPLETION_TOKEN);
+        expect(response.getEntitystate()?.getValue()).toBe("payload:prior");
+        expect(response.getActionsList()).toHaveLength(0);
+        expect(response.hasFailuredetails()).toBe(false);
+        const results = response.getResultsList();
+        expect(results).toHaveLength(3);
+        for (const result of results.slice(0, 2)) {
+          expect(result.hasSuccess()).toBe(false);
+          const failure = result.getFailure()!;
+          expect(failure.hasStarttimeutc()).toBe(true);
+          expect(failure.hasEndtimeutc()).toBe(true);
+          expect(failure.getFailuredetails()?.getErrortype()).toBe("PayloadStorageException");
+          expect(failure.getFailuredetails()?.getIsnonretriable()).toBe(true);
+        }
+        const existing = results[2].getFailure()!.getFailuredetails()!;
+        expect(existing.getErrortype()).toBe("RangeError");
+        expect(existing.getErrormessage()).toBe("operation failed");
+        expect(existing.getIsnonretriable()).toBe(false);
+        const infos = response.getOperationinfosList();
+        expect(infos.map((info) => info.getRequestid())).toEqual(["req-1", "large", "fail"]);
+        expect(infos[0].hasResponsedestination()).toBe(false);
+        for (const info of infos.slice(1)) {
+          expect(info.getResponsedestination()?.getInstanceid()).toBe("caller");
+          expect(info.getResponsedestination()?.getExecutionid()?.getValue()).toBe("execution");
+        }
+      },
+    );
+
+    it("discards partially uploaded V1 state and results after a permanent store failure", async () => {
+      const { worker, store, sidecar } = setup();
+      worker.addNamedEntity("counter", () => new CounterEntity());
+      const request = createEntityBatchRequest("counter", "key");
+      request.addOperations(new pb.OperationRequest().setOperation("increment").setRequestid("req-2"));
+      store.upload
+        .mockResolvedValueOnce("payload:new-state")
+        .mockResolvedValueOnce("payload:first-result")
+        .mockRejectedValueOnce(Object.assign(new Error("upload denied"), { statusCode: 403 }));
+
+      await worker["_executeEntity"](request, COMPLETION_TOKEN, sidecar.stub);
+
+      expect(store.upload).toHaveBeenCalledTimes(3);
+      expect(sidecar.stub.abandonTaskEntityWorkItem).not.toHaveBeenCalled();
+      expect(sidecar.stub.completeEntityTask).toHaveBeenCalledTimes(1);
+      const response = sidecar.capturedResult!;
+      expect(response.getCompletiontoken()).toBe(COMPLETION_TOKEN);
+      expect(response.hasEntitystate()).toBe(false);
+      expect(response.hasFailuredetails()).toBe(false);
+      expect(response.getOperationinfosList()).toHaveLength(0);
+      expect(response.getResultsList()).toHaveLength(2);
+      for (const result of response.getResultsList()) {
+        expect(result.hasSuccess()).toBe(false);
+        const details = result.getFailure()!.getFailuredetails()!;
+        expect(details.getErrormessage()).toBe("upload denied");
+        expect(details.getIsnonretriable()).toBe(true);
+        expect(details.hasStacktrace()).toBe(false);
+      }
+    });
+
+    it("keeps V2 rejections correlated when the unchanged state cannot be uploaded", async () => {
+      const { worker, store, sidecar } = setup();
+      const request = new pb.EntityRequest()
+        .setInstanceid("invalid")
+        .setEntitystate(new StringValue().setValue("payload:prior"))
+        .setOperationrequestsList([called("call")]);
+      store.upload.mockRejectedValueOnce(new PayloadStorageException("upload failed"));
+
+      await worker["_executeEntityV2"](request, COMPLETION_TOKEN, sidecar.stub);
+
+      const response = sidecar.capturedResult!;
+      expect(response.getEntitystate()?.getValue()).toBe("payload:prior");
+      expect(response.getResultsList()[0].getFailure()?.getFailuredetails()?.getErrortype()).toBe("EntityTaskNotFound");
+      const info = response.getOperationinfosList()[0];
+      expect(info?.getRequestid()).toBe("call");
+      expect(info.getResponsedestination()?.getInstanceid()).toBe("caller");
+    });
+
+    it("does not turn a failed input download into a terminal operation failure", async () => {
+      const { worker, store, sidecar } = setup();
+      const request = createEntityBatchRequest("counter", "key").setEntitystate(
+        new StringValue().setValue("payload:prior"),
+      );
+      store.download.mockRejectedValueOnce(new PayloadStorageException("missing state"));
+
+      await worker["_executeEntity"](request, COMPLETION_TOKEN, sidecar.stub);
+
+      expect(sidecar.stub.completeEntityTask).not.toHaveBeenCalled();
+      expect(sidecar.stub.abandonTaskEntityWorkItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not complete or abandon a canceled upload even if the reason looks permanent", async () => {
+      const { worker, store, sidecar } = setup();
+      worker.addNamedEntity("counter", () => new CounterEntity());
+      const controller = new AbortController();
+      worker["_abortController"] = controller;
+      store.upload.mockImplementationOnce(async () => {
+        controller.abort(new PayloadStorageException("stopped"));
+        throw controller.signal.reason;
+      });
+
+      const request = createEntityRequestV2("counter", "key");
+      await expect(worker["_executeEntityV2"](request, COMPLETION_TOKEN, sidecar.stub)).resolves.toBe("notSent");
+      expect(sidecar.stub.completeEntityTask).not.toHaveBeenCalled();
+      expect(sidecar.stub.abandonTaskEntityWorkItem).not.toHaveBeenCalled();
     });
   });
 

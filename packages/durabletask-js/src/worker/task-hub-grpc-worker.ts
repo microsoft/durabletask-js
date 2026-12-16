@@ -27,7 +27,7 @@ import { VersioningOptions, VersionMatchStrategy, VersionFailureStrategy } from 
 import { WorkItemFilters, generateWorkItemFiltersFromRegistry, toGrpcWorkItemFilters } from "./work-item-filters";
 import { compareVersions } from "../utils/versioning.util";
 import { PayloadStorageOptions } from "../payloads/payload-store";
-import { PayloadProcessor } from "../payloads/payload-processor";
+import { isPermanentStorageFailure, PayloadProcessor } from "../payloads/payload-processor";
 import { readPayloadHistory, PayloadHydrationError } from "../payloads/history-stream";
 import { registerPayloadPurge, withPayloadPurgeFilters, isPayloadPurgeTask } from "../payloads/purge-worker";
 import { withCookieJar } from "../utils/cookie-jar";
@@ -1597,7 +1597,12 @@ export class TaskHubGrpcWorker {
     operationInfos?: pb.OperationInfo[],
     retrySignal?: AbortSignal,
   ): Promise<SettlementResult> {
-    if (this._payloads) await this._payloads.resolve(req, retrySignal);
+    let originalState: StringValue | undefined;
+    if (this._payloads) {
+      // Hydration replaces the wire value (possibly a storage token) in place.
+      originalState = req.getEntitystate()?.clone();
+      await this._payloads.resolve(req, retrySignal);
+    }
     const instanceIdString = req.getInstanceid();
 
     if (!instanceIdString) {
@@ -1616,7 +1621,7 @@ export class TaskHubGrpcWorker {
         completionToken,
         `Invalid entity instance id format: '${instanceIdString}'`,
       );
-      return this._sendEntityResult(batchResult, stub, retrySignal);
+      return this._sendEntityResult(batchResult, originalState, stub, operationInfos, retrySignal);
     }
 
     let batchResult: pb.EntityBatchResult;
@@ -1652,18 +1657,7 @@ export class TaskHubGrpcWorker {
       batchResult.setFailuredetails(failureDetails);
     }
 
-    // Add V2 operationInfos if provided (used by DTS backend)
-    if (operationInfos && operationInfos.length > 0) {
-      // Take only as many operationInfos as there are results.
-      // Use resultsCount directly (not `resultsCount || operationInfos.length`)
-      // because 0 is a valid count when a framework-level error produces zero
-      // individual results; the falsy-OR would incorrectly include all infos.
-      const resultsCount = batchResult.getResultsList().length;
-      const infosToInclude = operationInfos.slice(0, resultsCount);
-      batchResult.setOperationinfosList(infosToInclude);
-    }
-
-    return this._sendEntityResult(batchResult, stub, retrySignal);
+    return this._sendEntityResult(batchResult, originalState, stub, operationInfos, retrySignal);
   }
 
   /**
@@ -1707,8 +1701,7 @@ export class TaskHubGrpcWorker {
     stub: stubs.TaskHubSidecarServiceClient,
     retrySignal?: AbortSignal,
   ): Promise<SettlementResult> {
-    if (this._payloads) await this._payloads.resolve(req, retrySignal);
-    // Convert EntityRequest (V2) to EntityBatchRequest (V1) format
+    // Convert before hydration so the shared V1 path can retain the original state for rollback.
     const batchRequest = new pb.EntityBatchRequest();
     batchRequest.setInstanceid(req.getInstanceid());
 
@@ -1839,10 +1832,43 @@ export class TaskHubGrpcWorker {
    */
   private async _sendEntityResult(
     batchResult: pb.EntityBatchResult,
+    originalState: StringValue | undefined,
     stub: stubs.TaskHubSidecarServiceClient,
+    operationInfos?: pb.OperationInfo[],
     retrySignal?: AbortSignal,
   ): Promise<SettlementResult> {
-    if (this._payloads) await this._payloads.externalize(batchResult, retrySignal);
+    // Correlate V2 results even on early rejection. Framework errors can produce zero results.
+    if (operationInfos?.length) {
+      batchResult.setOperationinfosList(operationInfos.slice(0, batchResult.getResultsList().length));
+    }
+
+    if (this._payloads) {
+      try {
+        await this._payloads.externalize(batchResult, retrySignal);
+      } catch (error) {
+        if (retrySignal?.aborted || !isPermanentStorageFailure(error)) throw error;
+        WorkerLogs.workerError(this._logger, error);
+
+        // A batch-level failure requests redelivery. Roll back all writes and fail each success in place.
+        batchResult.setEntitystate(originalState);
+        batchResult.clearActionsList();
+        // Keep the inline error small: it is serialized once per affected operation.
+        const details = new pb.TaskFailureDetails()
+          .setErrortype(error.name)
+          .setErrormessage(error.message.slice(0, 1024))
+          .setIsnonretriable(true);
+        for (const result of batchResult.getResultsList()) {
+          const success = result.getSuccess();
+          if (!success) continue;
+          result.setFailure(
+            new pb.OperationResultFailure()
+              .setFailuredetails(details)
+              .setStarttimeutc(success.getStarttimeutc())
+              .setEndtimeutc(success.getEndtimeutc()),
+          );
+        }
+      }
+    }
     return this._settle(
       () => this._deliverResponse(stub.completeEntityTask.bind(stub), batchResult, retrySignal),
       (error) => WorkerLogs.entityResponseDeliveryFailed(this._logger, error),
