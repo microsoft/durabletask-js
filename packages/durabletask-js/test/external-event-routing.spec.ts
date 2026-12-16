@@ -3,14 +3,106 @@
 
 import {
   InMemoryOrchestrationBackend,
+  NoOpLogger,
   TestOrchestrationClient,
   TestOrchestrationWorker,
   OrchestrationContext,
   OrchestrationStatus,
+  Task,
   TOrchestrator,
   whenAny,
 } from "../src";
 import * as pb from "../src/proto/orchestrator_service_pb";
+import {
+  newEventRaisedEvent,
+  newExecutionStartedEvent,
+  newOrchestratorStartedEvent,
+} from "../src/utils/pb-helper.util";
+import { OrchestrationExecutor } from "../src/worker/orchestration-executor";
+import { Registry } from "../src/worker/registry";
+
+describe("Continue-as-new event order", () => {
+  const instanceId = "instance";
+  const start = (input?: string) => [
+    newOrchestratorStartedEvent(),
+    newExecutionStartedEvent("Flow", instanceId, input),
+  ];
+
+  it("delivers B1 before A2 when the next execution waits for A1 and then races A and B", async () => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("Flow", async function* (ctx, iteration) {
+      if (iteration === 1) {
+        yield ctx.waitForExternalEvent("rotate");
+        ctx.continueAsNew(2, true);
+        return;
+      }
+      yield ctx.waitForExternalEvent("A");
+      const winner: Task<string> = yield whenAny([ctx.waitForExternalEvent("A"), ctx.waitForExternalEvent("B")]);
+      return winner.getResult();
+    });
+
+    const history = [
+      ...start("1"),
+      newEventRaisedEvent("A", '"A1"'),
+      newEventRaisedEvent("B", '"B1"'),
+      newEventRaisedEvent("a", '"A2"'),
+    ];
+    const first = await new OrchestrationExecutor(registry, new NoOpLogger()).execute(instanceId, history, [
+      newEventRaisedEvent("rotate"),
+    ]);
+    const rotation = first.actions[0].getCompleteorchestration()!;
+    const next = await new OrchestrationExecutor(registry, new NoOpLogger()).execute(
+      instanceId,
+      [],
+      [...start(rotation.getResult()?.getValue()), ...rotation.getCarryovereventsList()],
+    );
+    expect(next.actions[0].getCompleteorchestration()?.getResult()?.getValue()).toBe('"B1"');
+  });
+
+  it.each([true, false])("handles selective consumption and trailing events with saveEvents=%s", async (saveEvents) => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("Flow", async function* (ctx) {
+      yield ctx.waitForExternalEvent("select");
+      const consumed: unknown = yield ctx.waitForExternalEvent("B");
+      yield ctx.waitForExternalEvent("rotate");
+      ctx.continueAsNew(consumed, saveEvents);
+    });
+    const history = [
+      ...start(),
+      newEventRaisedEvent("A", "false"),
+      newEventRaisedEvent("b", "0"),
+      newEventRaisedEvent("B", '""'),
+      newEventRaisedEvent("select"),
+    ];
+    const { actions } = await new OrchestrationExecutor(registry, new NoOpLogger()).execute(instanceId, history, [
+      newEventRaisedEvent("a", "null"),
+      newEventRaisedEvent("rotate"),
+      newEventRaisedEvent("b"),
+      newEventRaisedEvent("A", "false"),
+    ]);
+
+    expect(actions).toHaveLength(1);
+    expect(actions[0].getId()).toBe(1);
+    const rotation = actions[0].getCompleteorchestration()!;
+    expect(rotation.getOrchestrationstatus()).toBe(pb.OrchestrationStatus.ORCHESTRATION_STATUS_CONTINUED_AS_NEW);
+    expect(rotation.getResult()?.getValue()).toBe("0");
+    const carried = rotation.getCarryovereventsList().map((event) => {
+      const raised = event.getEventraised()!;
+      return [raised.getName(), raised.getInput()?.getValue()];
+    });
+    expect(carried).toEqual(
+      saveEvents
+        ? [
+            ["a", "false"],
+            ["b", '""'],
+            ["a", "null"],
+            ["b", undefined],
+            ["a", "false"],
+          ]
+        : [],
+    );
+  });
+});
 
 describe("External event name routing", () => {
   let backend: InMemoryOrchestrationBackend;

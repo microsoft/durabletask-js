@@ -490,19 +490,12 @@ export class OrchestrationExecutor {
       WorkerLogs.orchestrationEventRaised(this._logger, ctx._instanceId, eventName!);
     }
 
-    let taskList;
-
-    if (eventName) {
-      taskList = ctx._pendingEvents[eventName];
-    }
-
-    let decodedResult;
+    const taskList = eventName ? ctx._pendingEvents[eventName] : undefined;
+    const decodedResult = parseJsonField(event.getEventraised()?.getInput());
 
     // After continue-as-new, old listeners must not consume events for the next execution.
     if (taskList && !ctx._isComplete) {
       const eventTask = taskList.shift();
-
-      decodedResult = parseJsonField(event.getEventraised()?.getInput());
 
       if (eventTask) {
         eventTask.complete(decodedResult);
@@ -514,21 +507,9 @@ export class OrchestrationExecutor {
 
       await ctx.resume();
     } else {
-      // Buffer the event
-      let eventList: any[] | undefined = [];
-
       if (eventName) {
-        eventList = ctx._receivedEvents[eventName];
-
-        if (!eventList?.length) {
-          eventList = [];
-          ctx._receivedEvents[eventName] = eventList;
-        }
+        ctx.bufferExternalEvent(eventName, decodedResult);
       }
-
-      decodedResult = parseJsonField(event.getEventraised()?.getInput());
-
-      eventList?.push(decodedResult);
 
       if (!ctx._isReplaying) {
         WorkerLogs.orchestrationEventBuffered(this._logger, ctx._instanceId, eventName!);

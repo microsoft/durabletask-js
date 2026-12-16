@@ -108,6 +108,9 @@
   rather than delivering them to abandoned listeners in the previous execution. Already-consumed
   events are not duplicated; `saveEvents=false` still discards unprocessed events. Case-insensitive
   event-name matching, per-name FIFO ordering, and payload values are unchanged.
+- Preserve arrival order across names for unconsumed external events in `continueAsNew(..., true)`.
+  Earlier workers grouped events by name, which could change the winner of `whenAny` in the
+  next execution. Already committed history is unchanged.
 - Handle external event names such as `constructor` and `__proto__` without failing the
   orchestration. Case-insensitive matching, per-name FIFO ordering, and unprocessed-event
   carryover through continue-as-new are preserved.

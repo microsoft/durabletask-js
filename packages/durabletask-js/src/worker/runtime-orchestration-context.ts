@@ -31,6 +31,11 @@ import { SignalEntityOptions, CallEntityOptions } from "../entities/signal-entit
 import { OrchestrationStateError } from "../task/exception/orchestration-state-error";
 import { resolveMaximumTimerInterval } from "./timer-interval";
 
+interface BufferedExternalEvent {
+  readonly name: string;
+  readonly value: unknown;
+}
+
 export class RuntimeOrchestrationContext extends OrchestrationContext {
   _generator?: Generator<Task<any>, any, any>;
   _previousTask?: Task<any>;
@@ -48,7 +53,6 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
   _version: string;
   _parent?: ParentOrchestrationInstance;
   _completionStatus?: pb.OrchestrationStatus;
-  _receivedEvents: Record<string, any[]>;
   _pendingEvents: Record<string, CompletableTask<any>[]>;
   _newInput?: any;
   _saveEvents: boolean;
@@ -57,6 +61,8 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
   _entityFeature: RuntimeOrchestrationEntityFeature;
   private readonly _maximumTimerIntervalMs: number | null;
   private readonly _longTimers = new Map<CompletableTask<any>, number>();
+  private readonly _bufferedEventsByName: Record<string, BufferedExternalEvent[]>;
+  private readonly _bufferedEventsInOrder = new Set<BufferedExternalEvent>();
 
   constructor(
     instanceId: string,
@@ -82,7 +88,7 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
     this._parent = undefined;
     this._completionStatus = undefined;
     // Event names must not resolve inherited object properties.
-    this._receivedEvents = Object.create(null);
+    this._bufferedEventsByName = Object.create(null);
     this._pendingEvents = Object.create(null);
     this._newInput = undefined;
     this._saveEvents = false;
@@ -296,20 +302,11 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
 
   getActions(): pb.OrchestratorAction[] {
     if (this._completionStatus === pb.OrchestrationStatus.ORCHESTRATION_STATUS_CONTINUED_AS_NEW) {
-      let carryoverEvents: pb.HistoryEvent[] | null = null;
-
-      if (this._saveEvents) {
-        carryoverEvents = [];
-
-        // We need to save the current sent of pending events so that they can be
-        // replayed when the new instance starts
-        for (const [eventName, values] of Object.entries(this._receivedEvents)) {
-          for (const eventValue of values) {
-            const encodedValue = eventValue !== undefined ? JSON.stringify(eventValue) : undefined;
-            carryoverEvents.push(ph.newEventRaisedEvent(eventName, encodedValue));
-          }
-        }
-      }
+      const carryoverEvents = this._saveEvents
+        ? Array.from(this._bufferedEventsInOrder, ({ name, value }) =>
+            ph.newEventRaisedEvent(name, value !== undefined ? JSON.stringify(value) : undefined),
+          )
+        : null;
 
       const action = ph.newCompleteOrchestrationAction(
         this.nextSequenceNumber(),
@@ -491,28 +488,30 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
     return task;
   }
 
+  bufferExternalEvent(name: string, value: unknown): void {
+    // Share one entry per arrival so a named wait removes exactly that occurrence, even for identical payloads.
+    const event = { name, value };
+    (this._bufferedEventsByName[name] ??= []).push(event);
+    this._bufferedEventsInOrder.add(event);
+  }
+
   waitForExternalEvent<T>(name: string): Task<T> {
     if (!name) {
       throw new Error("waitForExternalEvent: 'name' is required and cannot be empty.");
     }
 
-    // Check to see if this event has already been received, in which case we
-    // can return it immediately. Otherwise, record out intent to receive an
-    // event with the given name so that we can resume the generator when it
-    // arrives. If there are multiple events with the same name, we return
-    // them in the order they were received.
     const externalEventTask = new CompletableTask<T>();
     const eventName = name.toLowerCase();
-    const eventList = this._receivedEvents[eventName];
+    const eventList = this._bufferedEventsByName[eventName];
+    const event = eventList?.shift();
 
-    if (eventList?.length) {
-      const eventData = eventList.shift();
-
-      if (!eventList?.length) {
-        delete this._receivedEvents[eventName];
+    if (event) {
+      this._bufferedEventsInOrder.delete(event);
+      if (!eventList.length) {
+        delete this._bufferedEventsByName[eventName];
       }
 
-      externalEventTask.complete(eventData);
+      externalEventTask.complete(event.value as T);
     } else {
       let taskList = this._pendingEvents[eventName];
 
