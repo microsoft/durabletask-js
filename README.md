@@ -547,9 +547,12 @@ Normal builds and tests use the checked-in gRPC bindings. To regenerate them fro
 `internal/protocol/protos/`, run these commands from the repository root:
 
 ```sh
-npm ci --prefix tools
+npm ci --prefix tools --registry="$(npm config get registry)"
 npm run generate-grpc
 ```
+
+With `--prefix tools`, npm skips the root `.npmrc`. The `--registry` option
+passes the root project's registry to the tools install.
 
 To update `orchestrator_service.proto` from [durabletask-protobuf](https://github.com/microsoft/durabletask-protobuf),
 run `npm run download-proto` before regenerating. See [code generation](./tools/README.md) for prerequisites.

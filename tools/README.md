@@ -4,9 +4,12 @@ Normal builds and tests use checked-in bindings. To regenerate them, run these
 commands from the repository root with Node.js 22.x or 24 and later:
 
 ```sh
-npm ci --prefix tools
+npm ci --prefix tools --registry="$(npm config get registry)"
 npm run generate-grpc
 ```
+
+With `--prefix tools`, npm does not read the root `.npmrc`. Passing `--registry`
+uses the root project's configured registry or npm's default if none is set.
 
 The generator reads both definitions in [`internal/protocol/protos`](../internal/protocol/protos/)
 and writes JavaScript and TypeScript declarations to `packages/durabletask-js/src/proto/`.

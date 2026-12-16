@@ -100,7 +100,8 @@ TypeScript) provide the gRPC message types. A helper layer converts between prot
 messages and SDK types (history events, orchestrator actions).
 
 **Generated proto files should never be manually edited.** Builds use the checked-in files.
-To regenerate them, run `npm ci --prefix tools` and then `npm run generate-grpc`.
+From the repository root, run `npm ci --prefix tools --registry="$(npm config get registry)"`
+and then `npm run generate-grpc` to regenerate them.
 
 ---
 

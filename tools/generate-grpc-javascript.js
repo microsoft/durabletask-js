@@ -19,9 +19,8 @@ const tsPlugin = path.join(modules, ".bin", windows ? "protoc-gen-ts.cmd" : "pro
 
 for (const tool of [protoc, grpcPlugin, tsPlugin]) {
   if (!fs.existsSync(tool)) {
-    console.error(
-      `Missing ${tool}. Run "npm ci --prefix tools" from the repository root with install scripts enabled.`,
-    );
+    console.error(`Missing ${tool}. Run this from the repository root with install scripts enabled:`);
+    console.error('npm ci --prefix tools --registry="$(npm config get registry)"');
     process.exit(1);
   }
 }
