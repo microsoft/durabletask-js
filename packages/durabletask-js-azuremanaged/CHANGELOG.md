@@ -34,6 +34,8 @@
 
 ### Fixes
 
+- Fix client construction with `.retryOptions({ maxRetries: 0 })` by omitting the gRPC retry
+  policy. Set the default to 5 total attempts (1 initial call and 4 retries), matching `@grpc/grpc-js`.
 - Enable stream recovery when the Scheduler cannot confirm work-item abandonment, so health
   pings do not keep an outstanding delivery locked to a worker that is no longer processing it.
   Use `builder.reconnectOnUnconfirmedAbandonment(false)` to retain legacy behavior during rollout.

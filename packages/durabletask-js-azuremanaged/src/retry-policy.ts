@@ -1,12 +1,13 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { status as GrpcStatus } from "@grpc/grpc-js";
+import { status as GrpcStatus, type MethodConfig } from "@grpc/grpc-js";
 
 /**
- * Default maximum number of retry attempts.
+ * Maximum total attempts by default, including the initial call.
+ * Matches the default channel limit in @grpc/grpc-js.
  */
-export const DEFAULT_MAX_ATTEMPTS = 10;
+export const DEFAULT_MAX_ATTEMPTS = 5;
 
 /**
  * Default initial backoff in milliseconds.
@@ -28,7 +29,8 @@ export const DEFAULT_BACKOFF_MULTIPLIER = 2;
  */
 export interface ClientRetryOptions {
   /**
-   * The maximum number of times a call should be retried.
+   * Maximum retries after the initial call. Must be a non-negative safe integer.
+   * Defaults to 4 (5 total attempts). Set to 0 to omit the retry policy.
    */
   maxRetries?: number;
 
@@ -82,50 +84,45 @@ function statusCodeToName(code: GrpcStatus): string {
 }
 
 /**
- * Creates a gRPC service config JSON string with retry policy.
+ * Creates a gRPC service config for all methods.
  *
  * @param options Optional retry options. If not provided, uses defaults.
  * @returns A JSON string representing the service config.
+ * @throws RangeError if maxRetries is not a non-negative safe integer.
  */
 export function createServiceConfig(options?: ClientRetryOptions): string {
-  // gRPC maxAttempts includes the original attempt, while maxRetries means
-  // retries *after* the initial call. Convert by adding 1.
-  const maxAttempts = options?.maxRetries != null ? options.maxRetries + 1 : DEFAULT_MAX_ATTEMPTS;
-  const initialBackoffMs = options?.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
-  const maxBackoffMs = options?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
-  const backoffMultiplier = options?.backoffMultiplier ?? DEFAULT_BACKOFF_MULTIPLIER;
+  const maxRetries = options?.maxRetries;
+  if (maxRetries !== undefined && (!Number.isSafeInteger(maxRetries) || maxRetries < 0)) {
+    throw new RangeError("maxRetries must be a non-negative safe integer");
+  }
 
-  // Default to UNAVAILABLE status code
-  const retryableStatusCodes = options?.retryableStatusCodes ?? [GrpcStatus.UNAVAILABLE];
+  // gRPC counts the initial call and rejects retry policies with fewer than two attempts.
+  const maxAttempts = maxRetries === undefined ? DEFAULT_MAX_ATTEMPTS : maxRetries + 1;
+  const methodConfig: MethodConfig = { name: [{ service: "" }] };
+  if (maxAttempts >= 2) {
+    const initialBackoffMs = options?.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
+    const maxBackoffMs = options?.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
 
-  // Ensure UNAVAILABLE is always included (as per .NET behavior)
-  const statusCodes = new Set(retryableStatusCodes);
-  statusCodes.add(GrpcStatus.UNAVAILABLE);
+    // Always include UNAVAILABLE to match the .NET SDK.
+    const statusCodes = new Set(options?.retryableStatusCodes);
+    statusCodes.add(GrpcStatus.UNAVAILABLE);
 
-  const retryableStatusNames = Array.from(statusCodes).map(statusCodeToName);
+    methodConfig.retryPolicy = {
+      maxAttempts,
+      initialBackoff: `${initialBackoffMs / 1000}s`,
+      maxBackoff: `${maxBackoffMs / 1000}s`,
+      backoffMultiplier: options?.backoffMultiplier ?? DEFAULT_BACKOFF_MULTIPLIER,
+      retryableStatusCodes: Array.from(statusCodes, statusCodeToName),
+    };
+  }
 
-  const serviceConfig = {
-    methodConfig: [
-      {
-        name: [{ service: "" }], // Empty service name applies to all methods
-        retryPolicy: {
-          maxAttempts: maxAttempts,
-          initialBackoff: `${initialBackoffMs / 1000}s`,
-          maxBackoff: `${maxBackoffMs / 1000}s`,
-          backoffMultiplier: backoffMultiplier,
-          retryableStatusCodes: retryableStatusNames,
-        },
-      },
-    ],
-  };
-
-  return JSON.stringify(serviceConfig);
+  return JSON.stringify({ methodConfig: [methodConfig] });
 }
 
 /**
  * The default service config JSON string with retry policy.
  * Applies retry policy to all gRPC methods with:
- * - Max 10 attempts
+ * - Max 5 attempts (1 initial call and up to 4 retries)
  * - Initial backoff: 50ms
  * - Max backoff: 250ms
  * - Backoff multiplier: 2
