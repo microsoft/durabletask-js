@@ -8,7 +8,7 @@ import { NoOpLogger, RetryPolicy, TaskFailedError, TaskHubGrpcClient, TaskHubGrp
 import type { TaskFailureDetails } from "../src";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
-import { withTimeout } from "../src/utils/backoff.util";
+import { raceWithTimeout } from "../src/utils/timeout.util";
 import {
   newExecutionStartedEvent,
   newOrchestratorStartedEvent,
@@ -114,7 +114,7 @@ it.each(["uncaught", "handler", "policy"] as const)(
     });
     await worker.start();
     try {
-      await withTimeout(completion, 5000);
+      await raceWithTimeout(completion, 5000);
       if (mode !== "uncaught") {
         expect(inspected).toHaveLength(1);
         expect(inspected[0]).toMatchObject(expected);
@@ -203,7 +203,7 @@ it("preserves serialized worker failures through gRPC client get, waits, query a
   });
   await worker.start();
   try {
-    await withTimeout(activityCompleted, 5000);
+    await raceWithTimeout(activityCompleted, 5000);
     const expected = {
       errorType: "Error",
       message: "Order failed",

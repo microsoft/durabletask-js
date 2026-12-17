@@ -45,15 +45,34 @@ describe("raceWithTimeout", () => {
   });
 
   describe("core behavior", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     it("resolves with the promise value when it settles before timeout", async () => {
       const result = await raceWithTimeout(Promise.resolve(42), 1000, () => "timeout");
       expect(result).toBe(42);
+      expect(jest.getTimerCount()).toBe(0);
     });
 
-    it("throws TimeoutError when the promise does not settle in time", async () => {
-      const neverResolve = new Promise<void>(() => {});
-      await expect(raceWithTimeout(neverResolve, 1, () => "too slow")).rejects.toThrow(TimeoutError);
-      await expect(raceWithTimeout(neverResolve, 1, () => "too slow")).rejects.toThrow("too slow");
+    it("propagates the original rejection and clears the timeout", async () => {
+      const error = new Error("Promise failed");
+      await expect(raceWithTimeout(Promise.reject(error), 1000)).rejects.toBe(error);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+      ["Operation timed out", undefined],
+      ["too slow", () => "too slow"],
+    ] as const)("throws TimeoutError with message '%s' when the timeout expires", async (message, makeMessage) => {
+      const pending = raceWithTimeout(new Promise<never>(() => {}), 10, makeMessage);
+      jest.advanceTimersByTime(10);
+      await expect(pending).rejects.toBeInstanceOf(TimeoutError);
+      await expect(pending).rejects.toHaveProperty("message", message);
     });
   });
 });
