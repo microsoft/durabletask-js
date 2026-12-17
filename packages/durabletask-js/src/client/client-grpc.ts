@@ -41,6 +41,16 @@ export class GrpcClient {
     return new stubs.TaskHubSidecarServiceClient(this._hostAddress, channelCreds, this._options);
   }
 
+  /** Creates another channel with this client's address, credentials, and channel options. */
+  createChannel(options: grpc.ChannelOptions = {}): grpc.ChannelInterface {
+    const channelOptions = { ...this._options, ...options };
+    // Interceptors and call transformers belong to clients, not channels.
+    delete channelOptions.interceptors;
+    delete channelOptions.interceptor_providers;
+    delete channelOptions.callInvocationTransformer;
+    return new grpc.Channel(this._hostAddress, this._credentials ?? this._generateCredentials(), channelOptions);
+  }
+
   _generateCredentials(): grpc.ChannelCredentials {
     if (this._tls) {
       return grpc.ChannelCredentials.createSsl();

@@ -50,8 +50,10 @@
 ### Fixes
 
 - SDK-owned gRPC clients, including Azure-managed clients, now replace their channel after five
-  consecutive unary transport failures by default. Long-poll wait deadlines do not count.
-  The triggering call still fails; subsequent calls can use the fresh connection.
+  consecutive unary transport failures by default. Long-poll wait deadlines and local cancellations
+  do not count. The triggering call still fails; later calls and retries use the fresh connection,
+  and idle retired connections close immediately. Tune it with `channelRecreateFailureThreshold`
+  (non-positive disables) and `minChannelRecreateIntervalMs`.
 - Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
   be confirmed, drain and reconnect only the affected work-item stream.
 - Keep a client's and a worker's calls on the backend that served them: each client and worker now

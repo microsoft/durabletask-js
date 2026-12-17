@@ -70,6 +70,15 @@ const WAIT_RPC_PATHS = new Set<string>([
   stubs.TaskHubSidecarServiceService.waitForInstanceStart.path,
   stubs.TaskHubSidecarServiceService.waitForInstanceCompletion.path,
 ]);
+const CALL_CHANNEL = Symbol("callChannel");
+
+interface ClientChannel {
+  channel: grpc.ChannelInterface;
+  calls: number;
+  closeTimer?: NodeJS.Timeout;
+}
+
+type ChannelCallOptions = grpc.CallOptions & { [CALL_CHANNEL]?: ClientChannel };
 
 /**
  * Options for creating a TaskHubGrpcClient.
@@ -102,19 +111,21 @@ export interface TaskHubGrpcClientOptions {
 }
 
 export class TaskHubGrpcClient {
-  private _stub: stubs.TaskHubSidecarServiceClient;
-  private readonly _createStub: (recreate?: boolean) => stubs.TaskHubSidecarServiceClient;
+  private readonly _stub: stubs.TaskHubSidecarServiceClient;
+  private readonly _grpcClient: GrpcClient;
   private readonly _channelRecreateFailureThreshold: number;
   private readonly _minChannelRecreateIntervalMs: number;
+  // Present only when this client owns a replaceable channel.
+  private _activeChannel?: ClientChannel;
+  private readonly _retiredChannels = new Set<ClientChannel>();
   private _consecutiveChannelFailures = 0;
   private _lastChannelRecreate = -Infinity;
   private _channelRecreateAttempt?: NodeJS.Immediate;
-  private readonly _deferredStubCloseTimers = new Map<stubs.TaskHubSidecarServiceClient, NodeJS.Timeout>();
   private _metadataGenerator?: MetadataGenerator;
   private _logger: Logger;
   private _defaultVersion?: string;
   private readonly _payloads?: PayloadProcessor;
-  private readonly _shutdown = new AbortController();
+  private readonly _payloadCancellation = new AbortController();
 
   /**
    * Creates a new TaskHubGrpcClient instance.
@@ -202,58 +213,101 @@ export class TaskHubGrpcClient {
     this._metadataGenerator = resolvedMetadataGenerator;
     this._logger = resolvedLogger ?? new ConsoleLogger();
     this._defaultVersion = resolvedDefaultVersion;
-    this._createStub = (recreate = false) => {
-      let stubOptions = channelOptions;
-      if (
-        this._channelRecreateFailureThreshold > 0 &&
-        !channelOptions?.channelOverride &&
-        !channelOptions?.channelFactoryOverride &&
-        !channelOptions?.callInvocationTransformer
-      ) {
-        const observe: grpc.Interceptor = (options, nextCall) => {
-          const call = nextCall(options);
-          const method = options.method_definition;
-          if (method.requestStream || method.responseStream) return new grpc.InterceptingCall(call);
-          return new grpc.InterceptingCall(call, {
-            start: (metadata, _listener, next) => {
-              next(metadata, {
-                onReceiveStatus: (status, forward) => {
-                  if (stub === this._stub) this._observeUnaryStatus(status.code, method.path);
-                  forward(status);
-                },
-              });
-            },
-          });
-        };
-        stubOptions = channelOptions?.interceptor_providers?.length
+    const recoverChannel =
+      this._channelRecreateFailureThreshold > 0 &&
+      !channelOptions?.channelOverride &&
+      !channelOptions?.channelFactoryOverride &&
+      !channelOptions?.callInvocationTransformer;
+    let stubOptions = channelOptions;
+    if (recoverChannel) {
+      const observe: grpc.Interceptor = (options, nextCall) => {
+        const channel = (options as ChannelCallOptions)[CALL_CHANNEL];
+        let cancelledLocally = false;
+        let finished = false;
+        return new grpc.InterceptingCall(nextCall(options), {
+          start: (metadata, _listener, next) => {
+            next(metadata, {
+              onReceiveStatus: (status, forward) => {
+                if (channel && !finished) {
+                  finished = true;
+                  this._finishChannelCall(channel, status.code, options.method_definition, cancelledLocally);
+                }
+                forward(status);
+              },
+            });
+          },
+          cancel: (next) => {
+            cancelledLocally = true;
+            next();
+          },
+        });
+      };
+      stubOptions = {
+        ...(channelOptions?.interceptor_providers?.length
           ? { ...channelOptions, interceptor_providers: [() => observe, ...channelOptions.interceptor_providers] }
-          : { ...channelOptions, interceptors: [observe, ...(channelOptions?.interceptors ?? [])] };
-        // A fresh grpc-js channel can otherwise reuse the same HTTP/2 subchannel.
-        if (recreate) stubOptions["grpc.use_local_subchannel_pool"] = 1;
-      }
-      const stub = new GrpcClient(resolvedHostAddress, stubOptions, resolvedUseTLS, resolvedCredentials).stub;
-      return stub;
-    };
-    this._stub = this._createStub();
+          : { ...channelOptions, interceptors: [observe, ...(channelOptions?.interceptors ?? [])] }),
+        // Resolve the channel when grpc-js dispatches each call, after async preparation and on every retry.
+        callInvocationTransformer: (properties: grpc.CallProperties<unknown, unknown>) => {
+          const channel = this._activeChannel!;
+          channel.calls++;
+          const callOptions: ChannelCallOptions = { ...properties.callOptions, [CALL_CHANNEL]: channel };
+          return { ...properties, channel: channel.channel, callOptions };
+        },
+      };
+    }
+    this._grpcClient = new GrpcClient(resolvedHostAddress, stubOptions, resolvedUseTLS, resolvedCredentials);
+    this._stub = this._grpcClient.stub;
+    if (recoverChannel) this._activeChannel = { channel: this._stub.getChannel(), calls: 0 };
   }
 
   async stop(): Promise<void> {
-    this._shutdown.abort();
+    this._payloadCancellation.abort();
     if (this._channelRecreateAttempt) clearImmediate(this._channelRecreateAttempt);
-    for (const [stub, timer] of this._deferredStubCloseTimers) {
-      clearTimeout(timer);
-      stub.close();
+    this._channelRecreateAttempt = undefined;
+    if (this._activeChannel) {
+      for (const channel of this._retiredChannels) this._closeRetiredChannel(channel);
+      this._activeChannel.channel.close();
+    } else {
+      await this._stub.close();
     }
-    this._deferredStubCloseTimers.clear();
-    await this._stub.close();
 
     // Brief pause to allow gRPC cleanup - this is a known issue with grpc-node
     // https://github.com/grpc/grpc-node/issues/1563#issuecomment-829483711
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 
+  private _finishChannelCall(
+    channel: ClientChannel,
+    code: grpc.status,
+    method: grpc.InterceptorOptions["method_definition"],
+    cancelledLocally: boolean,
+  ): void {
+    channel.calls--;
+    if (channel !== this._activeChannel) {
+      if (channel.calls === 0 && this._retiredChannels.has(channel)) this._closeRetiredChannel(channel);
+      return;
+    }
+    // A local cancellation says nothing about the transport, so it neither counts nor resets the streak.
+    if (method.requestStream || method.responseStream || (code === grpc.status.CANCELLED && cancelledLocally)) return;
+    this._observeUnaryStatus(code, method.path);
+  }
+
+  private _closeRetiredChannel(channel: ClientChannel): void {
+    clearTimeout(channel.closeTimer);
+    this._retiredChannels.delete(channel);
+    channel.channel.close();
+  }
+
+  private _logChannelRecovery(log: () => void): void {
+    try {
+      log();
+    } catch {
+      // A failing logger must not block recovery or escape the background callback.
+    }
+  }
+
   private _observeUnaryStatus(code: grpc.status, path: string): void {
-    if (this._shutdown.signal.aborted) return;
+    if (this._payloadCancellation.signal.aborted) return;
     if (code !== grpc.status.UNAVAILABLE && (code !== grpc.status.DEADLINE_EXCEEDED || WAIT_RPC_PATHS.has(path))) {
       this._consecutiveChannelFailures = 0;
       return;
@@ -271,32 +325,31 @@ export class TaskHubGrpcClient {
   }
 
   private _recreateChannel(failures: number): void {
-    try {
-      ClientLogs.recreatingChannel(this._logger, failures);
-      if (this._shutdown.signal.aborted) return;
+    this._channelRecreateAttempt = undefined;
+    this._lastChannelRecreate = performance.now();
+    if (this._payloadCancellation.signal.aborted || !this._activeChannel) return;
+    this._logChannelRecovery(() => ClientLogs.recreatingChannel(this._logger, failures));
 
-      // grpc-js constructs the channel synchronously and connects lazily on the next RPC.
-      const replacement = this._createStub(true);
-      if (this._shutdown.signal.aborted) {
-        replacement.close();
-        return;
-      }
-      const previous = this._stub;
-      this._stub = replacement;
-      this._consecutiveChannelFailures = 0;
-      const timer = setTimeout(() => {
-        this._deferredStubCloseTimers.delete(previous);
-        previous.close();
-      }, CHANNEL_CLOSE_GRACE_PERIOD_MS);
-      timer.unref();
-      this._deferredStubCloseTimers.set(previous, timer);
-      ClientLogs.channelRecreated(this._logger, replacement.getChannel().getTarget());
+    let replacement: grpc.ChannelInterface;
+    try {
+      // A fresh grpc-js channel can otherwise reuse the same HTTP/2 subchannel. It connects lazily.
+      replacement = this._grpcClient.createChannel({ "grpc.use_local_subchannel_pool": 1 });
     } catch (error) {
-      ClientLogs.channelRecreateFailed(this._logger, error);
-    } finally {
-      this._lastChannelRecreate = performance.now();
-      this._channelRecreateAttempt = undefined;
+      this._logChannelRecovery(() => ClientLogs.channelRecreateFailed(this._logger, error));
+      return;
     }
+
+    const previous = this._activeChannel;
+    this._activeChannel = { channel: replacement, calls: 0 };
+    this._consecutiveChannelFailures = 0;
+    if (previous.calls === 0) {
+      previous.channel.close();
+    } else {
+      previous.closeTimer = setTimeout(() => this._closeRetiredChannel(previous), CHANNEL_CLOSE_GRACE_PERIOD_MS);
+      previous.closeTimer.unref();
+      this._retiredChannels.add(previous);
+    }
+    this._logChannelRecovery(() => ClientLogs.channelRecreated(this._logger, replacement.getTarget()));
   }
 
   // The RPC-only handler may throw a mapped error, return true to retry the RPC,
@@ -310,8 +363,8 @@ export class TaskHubGrpcClient {
   ): Promise<TRes> {
     const effectiveSignal = this._payloads
       ? signal
-        ? AbortSignal.any([signal, this._shutdown.signal])
-        : this._shutdown.signal
+        ? AbortSignal.any([signal, this._payloadCancellation.signal])
+        : this._payloadCancellation.signal
       : signal;
     effectiveSignal?.throwIfAborted();
     if (this._payloads) await this._payloads.externalize(request, effectiveSignal);
@@ -345,8 +398,8 @@ export class TaskHubGrpcClient {
   async setLargePayloadAutoPurge(enabled: boolean, batchSize = 500, signal?: AbortSignal): Promise<void> {
     if (enabled) validatePurgeBatchSize(batchSize);
     const cancellation = signal
-      ? AbortSignal.any([signal, this._shutdown.signal])
-      : this._shutdown.signal;
+      ? AbortSignal.any([signal, this._payloadCancellation.signal])
+      : this._payloadCancellation.signal;
     await callPayloadPurge(
       this._stub,
       LargePayloadPurgeService.setLargePayloadAutoPurge,
@@ -1305,7 +1358,7 @@ export class TaskHubGrpcClient {
 
     if (this._payloads) {
       try {
-        const events = await readPayloadHistory(stream, this._payloads, this._shutdown.signal);
+        const events = await readPayloadHistory(stream, this._payloads, this._payloadCancellation.signal);
         return events.map(convertProtoHistoryEvent).filter((event): event is HistoryEvent => event !== undefined);
       } catch (error) {
         if (error instanceof PayloadHydrationError) throw error.cause;

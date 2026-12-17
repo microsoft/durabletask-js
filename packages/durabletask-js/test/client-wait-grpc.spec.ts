@@ -286,7 +286,7 @@ describe("Client waits over real gRPC", () => {
         }
         const error = await rejected;
         if (cause === "timeout") expect(error).toBeInstanceOf(TimeoutError);
-        else expect(error).toBe(cause === "abort" ? reason : payloadClient["_shutdown"].signal.reason);
+        else expect(error).toBe(cause === "abort" ? reason : payloadClient["_payloadCancellation"].signal.reason);
         expect(calls).toHaveLength(1);
         expect(store.download).toHaveBeenCalledTimes(1);
         expect(store.download.mock.calls[0][1]?.aborted).toBe(true);

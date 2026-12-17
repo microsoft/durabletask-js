@@ -27,6 +27,18 @@ describe("Azure-managed payload configuration", () => {
     expect(client["_payloads"]).toBeDefined();
     await client.stop();
   });
+  it("passes client channel recovery settings to the core client", async () => {
+    const client = new DurableTaskAzureManagedClientBuilder()
+      .connectionString("Endpoint=http://localhost:8080;Authentication=None;TaskHub=recovery-test")
+      .channelRecreateFailureThreshold(0)
+      .minChannelRecreateIntervalMs(10)
+      .logger(new NoOpLogger())
+      .build();
+    expect(client["_channelRecreateFailureThreshold"]).toBe(0);
+    expect(client["_minChannelRecreateIntervalMs"]).toBe(10);
+    expect(client["_activeChannel"]).toBeUndefined();
+    await client.stop();
+  });
   it("preserves worker payload settings, business registrations, and internal wildcard filters", () => {
     const worker = new DurableTaskAzureManagedWorkerBuilder()
       .useExternalizedPayloads({ store: new Store() })

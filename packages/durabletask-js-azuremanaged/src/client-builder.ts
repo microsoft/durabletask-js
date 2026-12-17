@@ -16,6 +16,8 @@ export class DurableTaskAzureManagedClientBuilder {
   private _grpcChannelOptions: grpc.ChannelOptions = {};
   private _logger: Logger = new ConsoleLogger();
   private _payloads?: PayloadStorageOptions;
+  private _channelRecreateFailureThreshold?: number;
+  private _minChannelRecreateIntervalMs?: number;
 
   /**
    * Creates a new instance of DurableTaskAzureManagedClientBuilder.
@@ -121,6 +123,29 @@ export class DurableTaskAzureManagedClientBuilder {
   }
 
   /**
+   * Sets the consecutive unary transport failure threshold for recreating the client's gRPC channel.
+   * Defaults to 5. Non-positive values disable channel recreation.
+   *
+   * @param threshold The channel recreation failure threshold.
+   * @returns This builder instance.
+   */
+  channelRecreateFailureThreshold(threshold: number): DurableTaskAzureManagedClientBuilder {
+    this._channelRecreateFailureThreshold = threshold;
+    return this;
+  }
+
+  /**
+   * Sets the minimum time between client channel recreation attempts. Defaults to 30,000 milliseconds.
+   *
+   * @param intervalMs The minimum interval, in milliseconds.
+   * @returns This builder instance.
+   */
+  minChannelRecreateIntervalMs(intervalMs: number): DurableTaskAzureManagedClientBuilder {
+    this._minChannelRecreateIntervalMs = intervalMs;
+    return this;
+  }
+
+  /**
    * Sets the retry options for gRPC calls.
    *
    * @param options The retry options.
@@ -179,6 +204,8 @@ export class DurableTaskAzureManagedClientBuilder {
       metadataGenerator,
       logger: this._logger,
       payloads: this._payloads,
+      channelRecreateFailureThreshold: this._channelRecreateFailureThreshold,
+      minChannelRecreateIntervalMs: this._minChannelRecreateIntervalMs,
     });
   }
 }
