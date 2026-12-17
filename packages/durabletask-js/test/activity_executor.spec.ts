@@ -83,6 +83,31 @@ describe("Activity Executor", () => {
     expect(TEST_TASK_ID).toEqual(resultTaskId);
   });
 
+  it("serializes the fulfilled value of an activity thenable", async () => {
+    const testActivity = () => ({
+      then: (resolve: (value: string) => void) => resolve("done"),
+    });
+    const [executor, name] = getActivityExecutor(testActivity);
+
+    await expect(executor.execute(TEST_INSTANCE_ID, name, TEST_TASK_ID)).resolves.toBe('"done"');
+  });
+
+  it("logs and rethrows an activity thenable's rejection", async () => {
+    const error = new Error("activity rejected");
+    const testActivity = () => ({
+      then: (_resolve: () => void, reject: (reason: Error) => void) => reject(error),
+    });
+    const logger = createSpyLogger();
+    const [executor, name] = getActivityExecutor(testActivity, logger);
+
+    await expect(executor.execute(TEST_INSTANCE_ID, name, TEST_TASK_ID)).rejects.toBe(error);
+    expect(logger.logEvent).toHaveBeenCalledWith(
+      "error",
+      expect.objectContaining({ eventId: 605 }),
+      expect.stringContaining(name),
+    );
+  });
+
   it("It should raise a worker.ActivityNotRegisteredError exception when attempting to execute an unregistered activity", async () => {
     const testActivity = (_: ActivityContext) => {
       return;
