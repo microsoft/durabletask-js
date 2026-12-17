@@ -159,6 +159,17 @@ configured for the target cloud.
 See the [government-cloud sample configuration](../../examples/azure-managed/README.md#azure-government-configuration)
 for running the existing samples against a government scheduler.
 
+### Access token refresh
+
+Each client or worker caches its access token. Concurrent calls using the same cache share one refresh
+request. The default refresh margin is five minutes, configurable with `.tokenRefreshMargin(milliseconds)`
+on either builder. A credential's `refreshAfterTimestamp` can trigger an earlier refresh.
+
+If a refresh fails transiently, the cache returns the existing token only if it is still unexpired when
+the refresh fails. The next call retries the refresh. Initial acquisition failures, cancellation,
+authentication challenges, a `null` credential result, and failures at or after expiry still propagate
+to the caller.
+
 ### Versioned registrations
 
 All four orchestrator/activity registration methods accept an optional final `version` argument,
