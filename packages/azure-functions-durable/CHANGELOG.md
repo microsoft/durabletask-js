@@ -44,6 +44,9 @@
 - Inherit Python-aligned core three-day timer/retry segments so the gRPC provider does not exceed
   Azure Storage's per-message delay limit. The testing helper inherits the same default. Functions
   also splits timers with DTS; there is no backend detection or Functions timer configuration.
+- `getStatusBy()` and `purgeInstanceHistoryBy()` now reject unknown `runtimeStatus` entries with a
+  `TypeError` before sending a request instead of treating them as `Pending`. Use exact values such
+  as `OrchestrationRuntimeStatus.Completed` (`"Completed"`, not `"completed"`).
 
 ### Breaking changes
 
