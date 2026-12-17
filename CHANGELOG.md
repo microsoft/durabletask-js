@@ -139,6 +139,9 @@
   channels until five likely-poisoned failures, isolate recreated grpc-js transports, and defer
   disposal of replaced channels. Sidecars that do not send health-ping work items, including the
   current durabletask-go sidecar, should set `silentDisconnectTimeoutMs` to `0`.
+- Preserve worker reconnect backoff across `UNAUTHENTICATED` responses and apply it after
+  both successful and failed channel recreation, even with `channelRecreateFailureThreshold: 1`.
+  Only the first stream message, including a health ping, resets the backoff window.
 
 ### Breaking changes
 

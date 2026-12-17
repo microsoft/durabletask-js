@@ -578,29 +578,37 @@ describe("TaskHubGrpcWorker startup", () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it("keeps using the existing channel when recreation fails", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0);
-    const streams: MockStream[] = [];
-    const stub = createStub(streams);
-    jest
-      .spyOn(GrpcClient.prototype as any, "_generateClient")
-      .mockReturnValueOnce(stub)
-      .mockImplementationOnce(() => {
-        throw new Error("channel recreation failed");
+  it.each([true, false])(
+    "backs off after every channel recreation attempt and cancels the wait on stop (succeeds=%s)",
+    async (succeeds) => {
+      jest.spyOn(Math, "random").mockReturnValue(0.5);
+      const streams: MockStream[] = [];
+      const stub = createStub(streams);
+      const generateClient = useStub(stub);
+      const worker = await startWorker(stub, { channelRecreateFailureThreshold: 1 }, false);
+      generateClient.mockImplementation(() => {
+        if (!succeeds) throw new Error("channel recreation failed");
+        return createStub(streams);
       });
-    const worker = new TaskHubGrpcWorker({
-      logger: new NoOpLogger(),
-      channelRecreateFailureThreshold: 1,
-    });
 
-    await worker.start();
-    await flushPromises();
-    await failStream(streams[0]);
+      for (const [i, delay] of [500, 1000].entries()) {
+        await failStream(streams[i]);
+        await jest.advanceTimersByTimeAsync(delay - 1);
+        expect(streams).toHaveLength(i + 1);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(streams).toHaveLength(i + 2);
+      }
+      expect(stub.getWorkItems).toHaveBeenCalledTimes(succeeds ? 1 : 3);
+      expect(stub.close).not.toHaveBeenCalled();
 
-    expect(stub.getWorkItems).toHaveBeenCalledTimes(2);
-    expect(stub.close).not.toHaveBeenCalled();
-    await stopWorker(worker);
-  });
+      await failStream(streams[2]);
+      expect(generateClient).toHaveBeenCalledTimes(4);
+      await stopWorker(worker);
+      expect(streams).toHaveLength(3);
+      expect(stub.close).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    },
+  );
 
   it("disables channel recreation for a non-positive threshold", async () => {
     jest.spyOn(Math, "random").mockReturnValue(0);
@@ -772,26 +780,24 @@ describe("TaskHubGrpcWorker startup", () => {
     },
   );
 
-  it("resets prior poisoned failures after an authentication response", async () => {
-    jest.spyOn(Math, "random").mockReturnValue(0);
+  it("clears the poisoned channel streak but keeps backing off on authentication failures", async () => {
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
     const streams: MockStream[] = [];
     const stub = createStub(streams, [
       grpc.status.UNAVAILABLE,
+      grpc.status.UNAUTHENTICATED,
       grpc.status.UNAUTHENTICATED,
       grpc.status.UNAVAILABLE,
       null,
     ]);
     const generateClient = useStub(stub);
-    const worker = new TaskHubGrpcWorker({
-      logger: new NoOpLogger(),
-      channelRecreateFailureThreshold: 2,
-    });
+    const worker = await startWorker(stub, { channelRecreateFailureThreshold: 2 }, false);
 
-    await worker.start();
-    await flushPromises();
-    for (let retry = 0; retry < 10; retry++) {
+    for (const [i, delay] of [500, 1000, 2000, 4000].entries()) {
+      await jest.advanceTimersByTimeAsync(delay - 1);
+      expect(stub.hello).toHaveBeenCalledTimes(i + 1);
       await jest.advanceTimersByTimeAsync(1);
-      await flushPromises();
+      expect(stub.hello).toHaveBeenCalledTimes(i + 2);
     }
 
     expect(generateClient).toHaveBeenCalledTimes(1);
