@@ -102,7 +102,7 @@ abstract class DurableTaskAzureManagedOptionsBase {
   }
 
   /**
-   * Gets the gRPC service config JSON string with retry policy.
+   * Gets the gRPC service config JSON string, including the retry policy when enabled.
    */
   getServiceConfig(): string {
     if (this._retryOptions) {
