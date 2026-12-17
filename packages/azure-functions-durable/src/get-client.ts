@@ -18,6 +18,9 @@ const clientCache = new Map<string, DurableFunctionsClient>();
  * host-provided client configuration (a JSON string or already-parsed object); the client
  * constructor accepts either shape, so it is passed straight through.
  *
+ * Invocations with the same cacheable binding share a host-managed client. Its `stop()` is a
+ * no-op. If the binding cannot be serialized, the caller owns the uncached client.
+ *
  * @param context - The invocation context for the current function call.
  * @returns A rich Durable Functions client bound to the host's local gRPC sidecar.
  * @throws If no `durableClient`/`orchestrationClient` input binding is registered, or its value
@@ -48,15 +51,9 @@ export function getClient(context: InvocationContext): DurableFunctionsClient {
 
   const created = new DurableFunctionsClient(clientInputValue);
   if (cacheKey !== undefined) {
-    const key = cacheKey;
-    // Evict on stop() so a disposed client (closed gRPC channel) is never handed out again; a later
-    // getClient() with the same binding then builds a fresh client instead of reusing a dead channel.
-    const originalStop = created.stop.bind(created);
-    created.stop = async (): Promise<void> => {
-      clientCache.delete(key);
-      await originalStop();
-    };
-    clientCache.set(key, created);
+    // One invocation must not close the channel while other invocations still hold this client.
+    created.stop = () => Promise.resolve();
+    clientCache.set(cacheKey, created);
   }
   return created;
 }
