@@ -295,15 +295,16 @@ export class DurableFunctionsClient extends TaskHubGrpcClient {
   }
 
   /**
-   * Waits up to a timeout for an orchestration to complete; if it does, returns an HTTP response with
-   * its output/status, otherwise returns the same 202 check-status response as
-   * {@link createCheckStatusResponse}. Classic Durable Functions v3 behavior.
+   * Waits for an orchestration to complete and returns an HTTP response with its output/status.
+   * If the wait times out or no terminal state is available, returns the same 202 response as
+   * {@link createCheckStatusResponse}.
    *
    * @deprecated Use {@link waitForOrchestrationCompletion} together with
    *   {@link createCheckStatusResponse} instead.
    * @param request - The incoming HTTP request (used to build management URLs on timeout).
    * @param instanceId - The orchestration instance to wait for.
    * @param waitOptions - Optional total wait timeout in milliseconds (default 10s).
+   * @throws If the wait fails for a reason other than a timeout.
    */
   async waitForCompletionOrCreateCheckStatusResponse(
     request: HttpRequest,
@@ -311,31 +312,35 @@ export class DurableFunctionsClient extends TaskHubGrpcClient {
     waitOptions?: { timeoutInMilliseconds?: number },
   ): Promise<HttpResponse> {
     const timeoutSeconds = Math.max(1, Math.ceil((waitOptions?.timeoutInMilliseconds ?? 10000) / 1000));
+    let state: OrchestrationState | undefined;
     try {
-      const state = await this.waitForOrchestrationCompletion(instanceId, true, timeoutSeconds);
-      if (state) {
-        const headers = { "content-type": "application/json" };
-        if (state.runtimeStatus === OrchestrationStatus.COMPLETED) {
-          return new HttpResponse({ status: 200, body: state.serializedOutput ?? "null", headers });
-        }
-        if (state.runtimeStatus === OrchestrationStatus.FAILED) {
-          return new HttpResponse({
-            status: 500,
-            body: JSON.stringify(toDurableOrchestrationStatus(state)),
-            headers,
-          });
-        }
-        if (state.runtimeStatus === OrchestrationStatus.TERMINATED) {
-          return new HttpResponse({
-            status: 200,
-            body: JSON.stringify(toDurableOrchestrationStatus(state)),
-            headers,
-          });
-        }
+      state = await this.waitForOrchestrationCompletion(instanceId, true, timeoutSeconds);
+    } catch (error) {
+      // The core package does not export its TimeoutError class.
+      if (!(error instanceof Error) || error.name !== "TimeoutError") {
+        throw error;
       }
-    } catch {
-      // Timed out (or not yet terminal) waiting for completion: fall through to the check-status
-      // response so the caller can poll the management endpoints.
+    }
+
+    if (state) {
+      const headers = { "content-type": "application/json" };
+      if (state.runtimeStatus === OrchestrationStatus.COMPLETED) {
+        return new HttpResponse({ status: 200, body: state.serializedOutput ?? "null", headers });
+      }
+      if (state.runtimeStatus === OrchestrationStatus.FAILED) {
+        return new HttpResponse({
+          status: 500,
+          body: JSON.stringify(toDurableOrchestrationStatus(state)),
+          headers,
+        });
+      }
+      if (state.runtimeStatus === OrchestrationStatus.TERMINATED) {
+        return new HttpResponse({
+          status: 200,
+          body: JSON.stringify(toDurableOrchestrationStatus(state)),
+          headers,
+        });
+      }
     }
     return this.createCheckStatusResponse(request, instanceId);
   }

@@ -3,6 +3,8 @@
 
 import { EntityInstanceId, OrchestrationState, OrchestrationStatus } from "@microsoft/durabletask-js";
 import { HttpRequest } from "@azure/functions";
+import { status as grpcStatus } from "@grpc/grpc-js";
+import { TimeoutError } from "../../../durabletask-js/src/exception/timeout-error";
 import { DurableFunctionsClient } from "../../src/client";
 import { DurableOrchestrationStatus, OrchestrationRuntimeStatus } from "../../src/orchestration-status";
 import { EntityStateResponse } from "../../src/entity-state-response";
@@ -193,12 +195,50 @@ describe("DurableFunctionsClient query methods", () => {
     const client = new DurableFunctionsClient(CLIENT_CONFIG);
     const request = new HttpRequest({ method: "GET", url: "http://localhost:7071/api/x" });
     try {
-      jest.spyOn(client, "waitForOrchestrationCompletion").mockRejectedValue(new Error("Timed out"));
+      jest.spyOn(client, "waitForOrchestrationCompletion").mockRejectedValue(new TimeoutError());
 
       const response = await client.waitForCompletionOrCreateCheckStatusResponse(request, "abc", {
         timeoutInMilliseconds: 1000,
       });
       expect(response.status).toBe(202);
+      expect(response.headers.get("Location")).toBe(
+        client.createHttpManagementPayload(request, "abc").statusQueryGetUri,
+      );
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it.each([
+    Object.assign(new Error("14 UNAVAILABLE: channel closed"), { code: grpcStatus.UNAVAILABLE }),
+    new TypeError("Invalid response"),
+    new Error("Timed out"),
+  ])("waitForCompletionOrCreateCheckStatusResponse propagates wait failure: $message", async (error) => {
+    const client = new DurableFunctionsClient(CLIENT_CONFIG);
+    const request = new HttpRequest({ method: "GET", url: "http://localhost:7071/api/x" });
+    try {
+      jest.spyOn(client, "waitForOrchestrationCompletion").mockRejectedValue(error);
+
+      await expect(client.waitForCompletionOrCreateCheckStatusResponse(request, "abc")).rejects.toBe(error);
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it("waitForCompletionOrCreateCheckStatusResponse does not treat response errors as wait timeouts", async () => {
+    const client = new DurableFunctionsClient(CLIENT_CONFIG);
+    const request = new HttpRequest({ method: "GET", url: "http://localhost:7071/api/x" });
+    try {
+      const error = new TimeoutError("Reading output failed");
+      const completed = stateOf("abc", OrchestrationStatus.COMPLETED);
+      Object.defineProperty(completed, "serializedOutput", {
+        get() {
+          throw error;
+        },
+      });
+      jest.spyOn(client, "waitForOrchestrationCompletion").mockResolvedValue(completed);
+
+      await expect(client.waitForCompletionOrCreateCheckStatusResponse(request, "abc")).rejects.toBe(error);
     } finally {
       await client.stop();
     }
