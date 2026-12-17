@@ -14,6 +14,8 @@ import {
   TOrchestrator,
 } from "../src";
 import * as pb from "../src/proto/orchestrator_service_pb";
+import { OrchestrationExecutor } from "../src/worker/orchestration-executor";
+import { Registry } from "../src/worker/registry";
 import { StringValue } from "google-protobuf/google/protobuf/wrappers_pb";
 
 describe("In-Memory Backend", () => {
@@ -36,6 +38,71 @@ describe("In-Memory Backend", () => {
       }
     }
     backend.reset();
+  });
+
+  describe("workflow clock", () => {
+    let registry: Registry;
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 0 });
+      registry = new Registry();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    // Dispatch one batch at a time without starting the worker's polling loop.
+    async function dispatch() {
+      const { instanceId, executionId, history, pendingEvents, completionToken } =
+        backend.getNextOrchestrationWorkItem()!;
+      const executor = new OrchestrationExecutor(registry);
+      const { actions, customStatus } = await executor.execute(instanceId, history, pendingEvents, executionId);
+      backend.completeOrchestration(instanceId, completionToken, actions, customStatus);
+    }
+
+    it("preserves the scheduled start and uses one dispatch time for batched events", async () => {
+      registry.addNamedOrchestrator("clock", async function* (ctx) {
+        const start = ctx.currentUtcDateTime.getTime();
+        yield ctx.waitForExternalEvent("first");
+        const first = ctx.currentUtcDateTime.getTime();
+        yield ctx.waitForExternalEvent("second");
+        return [start, first, ctx.currentUtcDateTime.getTime()];
+      });
+
+      const id = backend.createInstance("instance", "clock", undefined, new Date(1_000));
+      jest.setSystemTime(2_000);
+      await dispatch();
+      backend.raiseEvent(id, "first");
+      backend.raiseEvent(id, "second");
+      jest.setSystemTime(3_000);
+      await dispatch();
+
+      const instance = backend.getInstance(id)!;
+      expect(instance.output).toBe(JSON.stringify([1_000, 3_000, 3_000]));
+      expect(instance.history.filter((event) => event.hasOrchestratorstarted())).toHaveLength(2);
+    });
+
+    it("schedules the next relative timer from the actual wake-up time and replays that time", async () => {
+      registry.addNamedOrchestrator("timers", async function* (ctx) {
+        yield ctx.createTimer(5);
+        const firstWake = ctx.currentUtcDateTime.getTime();
+        yield ctx.createTimer(2);
+        return [firstWake, ctx.currentUtcDateTime.getTime()];
+      });
+
+      const id = backend.createInstance("instance", "timers");
+      await dispatch();
+      jest.advanceTimersByTime(7_000); // Dispatch two seconds after the first timer fired.
+      await dispatch();
+
+      const timers = backend.getInstance(id)!.history.filter((event) => event.hasTimercreated());
+      expect(timers.map((event) => event.getTimercreated()!.getFireat()!.toDate().getTime())).toEqual([5_000, 9_000]);
+
+      jest.advanceTimersByTime(2_000);
+      await dispatch();
+      expect(backend.getInstance(id)!.output).toBe(JSON.stringify([7_000, 9_000]));
+    });
   });
 
   it.each([

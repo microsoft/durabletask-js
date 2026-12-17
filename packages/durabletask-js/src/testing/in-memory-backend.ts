@@ -441,6 +441,11 @@ export class InMemoryOrchestrationBackend {
       const instance = this.instances.get(instanceId);
 
       if (instance && instance.pendingEvents.length > 0) {
+        // Record the dispatch time for replay. Initial, continue-as-new, and rewind
+        // batches already have a start marker with their own timestamp.
+        if (!instance.pendingEvents[0].hasOrchestratorstarted()) {
+          instance.pendingEvents.unshift(pbh.newOrchestratorStartedEvent(new Date()));
+        }
         return instance;
       }
     }
@@ -1263,11 +1268,7 @@ export class InMemoryOrchestrationBackend {
     instance.failureDetails = undefined;
     instance.lastUpdatedAt = new Date();
 
-    // Seed the pending events with exactly [orchestratorStarted, executionRewound]. The worker
-    // splits (history, pendingEvents) into (oldEvents, newEvents); buildRewindResult requires
-    // newEvents to be exactly those two events (orchestratorStarted followed by the
-    // executionRewound marker). Unlike the real sidecar, this backend does not auto-prepend an
-    // orchestratorStarted per dispatch, so it is supplied here.
+    // buildRewindResult requires exactly [orchestratorStarted, executionRewound].
     instance.pendingEvents = [pbh.newOrchestratorStartedEvent(new Date()), pbh.newExecutionRewoundEvent(reason)];
 
     // Refresh the completion token and enqueue.
