@@ -30,7 +30,7 @@ export interface ExportJobCreationOptions {
   readonly completedTimeFrom: Date;
 
   /**
-   * The latest completed time to include (exclusive).
+   * The inclusive upper bound for batch export. Omit for continuous export.
    */
   readonly completedTimeTo?: Date;
 

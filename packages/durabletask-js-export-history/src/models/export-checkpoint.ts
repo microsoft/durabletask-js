@@ -6,8 +6,18 @@
  */
 export interface ExportCheckpoint {
   /**
-   * The last instance key that was processed. Used for key-based pagination.
-   * When null/undefined, pagination starts from the beginning.
+   * The continuation key within the current scan. A missing or empty key ends pagination.
    */
   readonly lastInstanceKey?: string;
+
+  /**
+   * Inclusive lower completion-time bound for the current or next continuous export window.
+   */
+  readonly completedTimeFrom?: Date;
+
+  /**
+   * Fixed inclusive upper bound while paging a continuous export window.
+   * Omitted once the window is complete.
+   */
+  readonly completedTimeTo?: Date;
 }

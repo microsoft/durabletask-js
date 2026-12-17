@@ -270,6 +270,7 @@ export class ExportHistoryJobClient {
  * Maps an ExportJobState to an ExportJobDescription.
  */
 function mapStateToDescription(jobId: string, state: ExportJobState): ExportJobDescription {
+  const { checkpoint } = state;
   return {
     jobId,
     status: state.status,
@@ -280,7 +281,11 @@ function mapStateToDescription(jobId: string, state: ExportJobState): ExportJobD
     scannedInstances: state.scannedInstances,
     exportedInstances: state.exportedInstances,
     lastError: state.lastError,
-    checkpoint: state.checkpoint,
+    checkpoint: checkpoint && {
+      ...checkpoint,
+      ...(checkpoint.completedTimeFrom && { completedTimeFrom: new Date(checkpoint.completedTimeFrom) }),
+      ...(checkpoint.completedTimeTo && { completedTimeTo: new Date(checkpoint.completedTimeTo) }),
+    },
     lastCheckpointTime: state.lastCheckpointTime ? new Date(state.lastCheckpointTime) : undefined,
   };
 }

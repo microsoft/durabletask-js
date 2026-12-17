@@ -13,7 +13,7 @@ export interface ExportFilter {
   readonly completedTimeFrom: Date;
 
   /**
-   * The latest completed time to include (exclusive). If undefined, includes all future.
+   * The inclusive upper bound for batch export. Continuous export sets a bound per window.
    */
   readonly completedTimeTo?: Date;
 

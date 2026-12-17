@@ -224,7 +224,11 @@ describe("ExportJob Entity", () => {
       const state = startOp._stateHolder.value!;
       expect(state.orchestratorInstanceId).toBeDefined();
       expect(state.orchestratorInstanceId).toContain("ExportJob-");
-      expect(startOp.context.scheduleNewOrchestration).toHaveBeenCalled();
+      expect(startOp.context.scheduleNewOrchestration).toHaveBeenCalledWith(
+        "ExportJobOrchestrator",
+        expect.objectContaining({ useCompletionTimeWindows: true }),
+        { instanceId: state.orchestratorInstanceId },
+      );
     });
 
     it("should throw when job is not Active", async () => {

@@ -80,6 +80,9 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
     }
 
     const config: ExportJobConfiguration = jobState.config;
+    const useWindows = input.useCompletionTimeWindows && config.mode === ExportMode.Continuous;
+    const waitForNextPoll = () =>
+      ctx.createTimer(new Date(ctx.currentUtcDateTime.getTime() + CONTINUOUS_EXPORT_IDLE_DELAY_MS));
     let processedCycles = input.processedCycles;
 
     while (true) {
@@ -88,6 +91,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
         const newRequest: ExportJobRunRequest = {
           jobEntityId: jobEntityId.toString(),
           processedCycles: 0,
+          useCompletionTimeWindows: true,
         };
         ctx.continueAsNew(newRequest, false);
         return null;
@@ -103,13 +107,26 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
         return null;
       }
 
-      // List terminal instances
+      const { filter, maxInstancesPerBatch } = currentState.config;
+      const { checkpoint } = currentState;
+      // Entity dates arrive as ISO strings. Freeze both bounds before listing, not after exporting.
+      const completionWindow = useWindows
+        ? {
+            completedTimeFrom: new Date(checkpoint?.completedTimeFrom ?? filter.completedTimeFrom),
+            completedTimeTo: checkpoint?.completedTimeTo ? new Date(checkpoint.completedTimeTo) : ctx.currentUtcDateTime,
+          }
+        : undefined;
+      if (completionWindow && completionWindow.completedTimeFrom > completionWindow.completedTimeTo) {
+        yield waitForNextPoll();
+        continue;
+      }
+
+      // A creation-order cursor is valid only inside its original window. Restart legacy scans from the filter.
       const listRequest: ListTerminalInstancesRequest = {
-        completedTimeFrom: currentState.config.filter.completedTimeFrom,
-        completedTimeTo: currentState.config.filter.completedTimeTo,
-        runtimeStatus: currentState.config.filter.runtimeStatus,
-        lastInstanceKey: currentState.checkpoint?.lastInstanceKey,
-        maxInstancesPerBatch: currentState.config.maxInstancesPerBatch,
+        ...filter,
+        ...completionWindow,
+        lastInstanceKey: completionWindow && !checkpoint?.completedTimeTo ? undefined : checkpoint?.lastInstanceKey,
+        maxInstancesPerBatch,
       };
 
       const pageResult: InstancePage = yield ctx.callActivity(
@@ -119,17 +136,23 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
 
       const instancesToExport = pageResult.instanceIds;
       const scannedCount = instancesToExport.length;
+      const nextKey = pageResult.nextCheckpoint?.lastInstanceKey;
+      // Legacy histories followed "" on populated pages and stopped paging on every empty page.
+      const hasMorePages = input.useCompletionTimeWindows
+        ? !!nextKey && (scannedCount > 0 || nextKey !== listRequest.lastInstanceKey)
+        : scannedCount > 0 && nextKey != null;
 
-      if (scannedCount === 0) {
-        if (config.mode === ExportMode.Continuous) {
-          // Wait and continue polling in continuous mode
-          yield ctx.createTimer(new Date(ctx.currentUtcDateTime.getTime() + CONTINUOUS_EXPORT_IDLE_DELAY_MS));
-          continue;
-        } else if (config.mode === ExportMode.Batch) {
-          // No more instances - break to completion
+      if (scannedCount === 0 && !hasMorePages) {
+        if (config.mode === ExportMode.Batch) {
           break;
-        } else {
+        }
+        if (config.mode !== ExportMode.Continuous) {
           throw new Error("Invalid export mode.");
+        }
+        if (!completionWindow) {
+          // Legacy continuous runs waited without committing an empty page.
+          yield waitForNextPoll();
+          continue;
         }
       }
 
@@ -142,18 +165,22 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
 
       // Commit checkpoint based on batch result
       if (batchResult.allSucceeded) {
+        let nextCheckpoint = pageResult.nextCheckpoint;
+        if (completionWindow) {
+          // Both bounds are inclusive. Share the boundary rather than skip completions at that instant.
+          nextCheckpoint = hasMorePages
+            ? { ...completionWindow, lastInstanceKey: nextKey }
+            : { completedTimeFrom: completionWindow.completedTimeTo };
+        }
         yield* commitCheckpoint(ctx, jobEntityId, {
           scannedInstances: scannedCount,
           exportedInstances: batchResult.exportedCount,
-          checkpoint: pageResult.nextCheckpoint,
-        } as CommitCheckpointRequest);
+          checkpoint: nextCheckpoint,
+        });
 
-        // If the server returned no continuation token, all matching instances fit in this page.
-        // Break now to avoid re-listing the same instances (which would cause an infinite loop
-        // because exported instances are not removed from the task hub).
-        const hasMorePages =
-          pageResult.nextCheckpoint?.lastInstanceKey !== undefined &&
-          pageResult.nextCheckpoint?.lastInstanceKey !== null;
+        if (completionWindow && !hasMorePages) {
+          yield waitForNextPoll();
+        }
         if (config.mode === ExportMode.Batch && !hasMorePages) {
           break;
         }
