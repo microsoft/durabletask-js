@@ -496,12 +496,19 @@ const eternalOrchestrator: TOrchestrator = async function* (
 };
 ```
 
-The second argument controls whether unprocessed external events carry over. With `true`, events
-delivered later in the same work item after `continueAsNew()` are retained for the new execution,
-even if an abandoned listener in the previous execution was waiting for them. Events already
-consumed before the call are not carried over; `false` explicitly discards unprocessed events.
-Case-insensitive event-name matching, per-name FIFO ordering, and payload values are preserved.
-This corrects previously lost trailing events but cannot recover events discarded by an earlier worker.
+With `true` as the second argument, the worker carries unconsumed external events into the next
+execution in **arrival order across all event names**. Arrival order means the order in which
+the worker receives events in history, not the time senders raised them. This includes events
+delivered later in the same work item, even if the previous execution left a listener waiting
+for them. Payload values are preserved. `waitForExternalEvent()` still matches names
+case-insensitively and consumes the oldest match. Consumed events never carry over; `false`
+discards all unconsumed events.
+
+**Upgrade:** Earlier workers grouped events by name, so `A1, B1, A2` could become `A1, A2, B1`.
+With arrival order preserved, a new execution that consumes `A1` and then uses `whenAny` to wait
+for `A` or `B` receives `B1` instead of `A2`. Upgrading changes future continue-as-new actions;
+it does not reorder committed history or recover discarded events. If your workflow relies on
+the old grouping, drain affected instances before upgrading and avoid mixing worker versions.
 
 The optional third argument becomes the restarted orchestration's `ctx.version`; omit it to retain
 the existing continue-as-new version behavior.

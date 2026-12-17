@@ -669,7 +669,8 @@ describe("replay-safe purge runner", () => {
       await run.next([[{ Disposition: 1 }]]);
       if (cycle === 4) {
         context._pendingEvents.setbatchsize[0].complete(60);
-        context._receivedEvents.setbatchsize = [70, 80];
+        context.bufferExternalEvent("setbatchsize", 70);
+        context.bufferExternalEvent("setbatchsize", 80);
       }
       await run.next(null);
     }
@@ -735,7 +736,7 @@ describe("replay-safe purge runner", () => {
     expect(context._newInput).toBeUndefined();
     expect(Object.values(context._pendingActions).some((action) => action.hasCreatetimer())).toBe(false);
     context._pendingEvents.setbatchsize[0].complete(60);
-    context._receivedEvents.setbatchsize = [70];
+    context.bufferExternalEvent("setbatchsize", 70);
     expect((await run.next(60)).done).toBe(true);
     expect(context._newInput).toEqual({ PurgeBatchSize: 70, PurgedCount: 4 });
     expect(context._saveEvents).toBe(true);
