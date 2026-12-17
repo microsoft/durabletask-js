@@ -7,6 +7,7 @@ import { OrchestrationContext } from "../task/context/orchestration-context";
 import { ParentOrchestrationInstance } from "../types/parent-orchestration-instance.type";
 import * as pb from "../proto/orchestrator_service_pb";
 import * as ph from "../utils/pb-helper.util";
+import { CancellableTask } from "../task/cancellable-task";
 import { CompletableTask } from "../task/completable-task";
 import { RetryTaskBase, RetryTaskType } from "../task/retry-task-base";
 import { RetryableTask } from "../task/retryable-task";
@@ -488,12 +489,12 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
     this._bufferedEventsInOrder.add(event);
   }
 
-  waitForExternalEvent<T>(name: string): Task<T> {
+  waitForExternalEvent<T>(name: string): CancellableTask<T> {
     if (!name) {
       throw new Error("waitForExternalEvent: 'name' is required and cannot be empty.");
     }
 
-    const externalEventTask = new CompletableTask<T>();
+    const externalEventTask = new CancellableTask<T>();
     const eventName = name.toLowerCase();
     const eventList = this._bufferedEventsByName[eventName];
     const event = eventList?.shift();
@@ -506,14 +507,18 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
 
       externalEventTask.complete(event.value as T);
     } else {
-      let taskList = this._pendingEvents[eventName];
-
-      if (!taskList?.length) {
-        taskList = [];
-        this._pendingEvents[eventName] = taskList;
-      }
-
+      const taskList = (this._pendingEvents[eventName] ??= []);
       taskList.push(externalEventTask);
+      externalEventTask.setCancelHandler(() => {
+        const index = taskList.indexOf(externalEventTask);
+        if (index < 0) {
+          throw new OrchestrationStateError("The external event wait is no longer registered.");
+        }
+        taskList.splice(index, 1);
+        if (taskList.length === 0) {
+          delete this._pendingEvents[eventName];
+        }
+      });
     }
 
     return externalEventTask;

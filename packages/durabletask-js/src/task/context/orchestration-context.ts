@@ -12,6 +12,19 @@ import { TimerTask } from "../timer-task";
 import { OrchestrationEntityFeature } from "../../entities/orchestration-entity-feature";
 import { compareVersions } from "../../utils/versioning.util";
 
+/** An external event wait. Custom contexts that return a plain Task need not support cancellation. */
+export interface ExternalEventTask<T> extends Task<T> {
+  /** Whether this wait was explicitly canceled. */
+  readonly isCanceled?: boolean;
+
+  /**
+   * Returns true if this wait was pending and is now canceled, false if already complete.
+   * A canceled wait is complete but not failed. Reading its result throws TaskCancelledError,
+   * including when a shared `whenAll` collects its results.
+   */
+  cancel?(): boolean;
+}
+
 export abstract class OrchestrationContext {
   /**
    * Gets the logical name used to schedule the current orchestration.
@@ -176,10 +189,14 @@ export abstract class OrchestrationContext {
   /**
    * Wait for the earliest unconsumed event matching the given name, ignoring case.
    *
+   * `whenAny` leaves losing waits active. Reuse the task or cancel it before
+   * registering a replacement so the old wait cannot consume the next event.
+   * SDK contexts always support cancellation; custom contexts may omit it.
+   *
    * @param name The name of the event to wait for
-   * @returns {Task} A Durable Task that completes when the event is received
+   * @returns The task that receives the event payload.
    */
-  abstract waitForExternalEvent(name: string): Task<any>;
+  abstract waitForExternalEvent<T = any>(name: string): ExternalEventTask<T>;
 
   /**
    * Continue the orchestration execution as a new instance

@@ -393,6 +393,39 @@ const purchaseOrderWorkflow: TOrchestrator = async function* (ctx: Orchestration
 
 You can find the full sample at [examples/hello-world/human_interaction.ts](./examples/hello-world/human_interaction.ts).
 
+In a daily reminder loop, **reuse the approval wait or cancel it before replacing it**.
+`whenAny` leaves losing tasks active. If Monday's timer wins and you register a second wait
+on Tuesday, Monday's wait still receives the first approval. The loop keeps waiting for a
+second approval.
+
+```typescript
+import { type Task, type TOrchestrator, whenAny } from "@microsoft/durabletask-js";
+
+const remindUntilApproved: TOrchestrator = async function* (ctx, orderId: string) {
+  let approval = ctx.waitForExternalEvent<string>("Approval");
+  for (;;) {
+    const reminder = ctx.createTimer(24 * 60 * 60);
+    const winner: Task<unknown> = yield whenAny([approval, reminder]);
+    if (winner === approval) {
+      reminder.cancel();
+      return approval.getResult();
+    }
+
+    const canceled = approval.cancel?.();
+    yield ctx.callActivity("SendReminder", orderId);
+    if (canceled) {
+      approval = ctx.waitForExternalEvent<string>("Approval");
+    }
+  }
+};
+```
+
+`cancel()` removes only that wait. An approval arriving during `SendReminder` is buffered
+if no other wait is pending. Canceling an already completed wait returns `false` and keeps
+its result. If a custom context doesn't support cancellation, the example reuses the original
+wait. You can always reuse it by omitting the cancellation and replacement. Don't cancel a
+task that another group still needs.
+
 ### Versioned registration and dispatch
 
 One worker can host multiple implementations of the same orchestrator or activity name:

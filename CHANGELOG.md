@@ -32,6 +32,9 @@
 - Align core and test worker timers with Python: three-day segments by default and
   `maximumTimerIntervalMs` override (`null`, zero, or negative disables segmentation).
   Positive fractions round up to milliseconds to match JavaScript Date precision.
+- Add `cancel()` and `isCanceled` to `waitForExternalEvent<T>()` tasks so an abandoned
+  wait can be removed without consuming the next event. `whenAny` still leaves losing
+  tasks active for reuse.
 - Add .NET-aligned worker history streaming: hydrate service-selected history before
   version checks and replay. History errors produce a Failed completion; shutdown
   cancels without submitting completion.

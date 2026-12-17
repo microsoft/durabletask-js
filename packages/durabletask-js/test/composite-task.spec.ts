@@ -179,6 +179,24 @@ describe("Composite task dependencies", () => {
     expect(race.getResult()).toBe(timer);
   });
 
+  it("notifies all parents when a shared external event wait is explicitly canceled", () => {
+    const ctx = new RuntimeOrchestrationContext("shared-wait");
+    const approval = ctx.waitForExternalEvent<string>("Approval");
+    const all = whenAll([approval, approval]);
+    const race = whenAny([approval]);
+
+    expect(approval.result).toBeUndefined();
+    expect(() => approval.cancel()).toThrow(TaskCancelledError);
+    expect(approval.isComplete).toBe(true);
+    expect(approval.isCanceled).toBe(true);
+    expect(approval.isFailed).toBe(false);
+    expect(approval.cancel()).toBe(false);
+    expect(() => approval.result).toThrow(TaskCancelledError);
+    expect(() => approval.getResult()).toThrow(TaskCancelledError);
+    expect(all.pendingTasks()).toBe(0);
+    expect(race.getResult()).toBe(approval);
+  });
+
   it.each(["policy", "handler"] as const)("notifies shared %s retry dependents on success and exhaustion", (kind) => {
     const makeTask = () =>
       kind === "policy"
