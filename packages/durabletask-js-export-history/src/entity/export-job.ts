@@ -23,6 +23,12 @@ import {
  */
 export interface ExportJobRunRequest {
   /**
+   * Enables list retries and retrying only failed exports. Older histories omit this
+   * marker and must replay their original schedule until the next continue-as-new.
+   */
+  readonly retryFailedInstances?: boolean;
+
+  /**
    * The entity instance ID of the job entity in string form (e.g. "@exportjob@my-key").
    * Use EntityInstanceId.toString() to produce this value.
    */
@@ -211,6 +217,7 @@ export class ExportJob extends TaskEntity<ExportJobState> {
       const instanceId = getOrchestratorInstanceId(jobKey);
 
       const runRequest: ExportJobRunRequest = {
+        retryFailedInstances: true,
         jobEntityId: this.context!.id.toString(),
         processedCycles: 0,
       };
