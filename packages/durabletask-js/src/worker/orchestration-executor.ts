@@ -375,6 +375,11 @@ export class OrchestrationExecutor {
       return;
     }
 
+    // Timer segments and retries can schedule work without going through resume()'s completion check.
+    if (ctx._isComplete) {
+      return;
+    }
+
     if (ctx.scheduleNextTimerSegment(timerTask, timerFiredEvent?.getFireat()?.toDate())) {
       return;
     }
