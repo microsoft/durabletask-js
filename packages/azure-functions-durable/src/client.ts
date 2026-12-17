@@ -13,6 +13,7 @@ import {
 } from "@microsoft/durabletask-js";
 import { HttpManagementPayload, createHttpManagementPayload as createPayload } from "./http-management-payload";
 import { EntityStateResponse } from "./entity-state-response";
+import { BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME } from "./http/builtin";
 import { createAzureFunctionsMetadataGenerator } from "./metadata";
 import {
   DurableOrchestrationStatus,
@@ -271,7 +272,8 @@ export class DurableFunctionsClient extends TaskHubGrpcClient {
   }
 
   /**
-   * Gets the status of all orchestration instances (classic Durable Functions v3 shape).
+   * Gets the status of all orchestration instances (classic Durable Functions v3 shape),
+   * excluding internal `callHttp` polling instances.
    *
    * @deprecated Use {@link getAllInstances} instead.
    */
@@ -280,7 +282,8 @@ export class DurableFunctionsClient extends TaskHubGrpcClient {
   }
 
   /**
-   * Gets the status of orchestration instances matching a filter (classic Durable Functions v3 shape).
+   * Gets the status of orchestration instances matching a filter (classic Durable Functions v3 shape),
+   * excluding internal `callHttp` polling instances.
    *
    * @deprecated Use {@link getAllInstances} instead.
    * @param filter - Creation-time window and/or runtime-status filter.
@@ -563,10 +566,13 @@ export class DurableFunctionsClient extends TaskHubGrpcClient {
     return this.restartOrchestration(instanceId, restartWithNewInstanceId);
   }
 
-  /** @hidden Iterates the core paged query and maps each instance to the v3 status shape. */
+  /** @hidden Collects classic statuses from the core paged query. */
   private async collectStatuses(query: OrchestrationQuery): Promise<DurableOrchestrationStatus[]> {
     const results: DurableOrchestrationStatus[] = [];
     for await (const state of this.getAllInstances(query)) {
+      if (state.name === BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME) {
+        continue;
+      }
       results.push(toDurableOrchestrationStatus(state));
     }
     return results;
