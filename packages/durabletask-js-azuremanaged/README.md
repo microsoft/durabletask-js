@@ -75,6 +75,13 @@ also returns `NOT_FOUND`, the worker drains and reconnects: the status alone can
 stale token from a missing task hub or an authorization denial. Check the hub name and the
 worker identity's permissions if the error persists.
 
+### Rolling out client channel recovery
+
+Clients replace their gRPC channel after five consecutive unary `UNAVAILABLE` or non-wait
+`DEADLINE_EXCEEDED` failures, at most once every 30 seconds. The failing call is not retried.
+Use `builder.channelRecreateFailureThreshold(0)` to disable recovery, or
+`.minChannelRecreateIntervalMs(...)` to change the cooldown.
+
 ### Large payloads
 
 Both builders support `.useExternalizedPayloads({ store, thresholdBytes?, maxPayloadBytes? })`.

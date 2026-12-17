@@ -20,6 +20,8 @@
   health-ping work items, including the current durabletask-go sidecar.
 - Add `DurableTaskAzureManagedWorkerBuilder.channelRecreateFailureThreshold()` to control when
   consecutive likely-poisoned failures recreate the gRPC channel.
+- Add `DurableTaskAzureManagedClientBuilder.channelRecreateFailureThreshold()` and
+  `.minChannelRecreateIntervalMs()` to tune or disable the core client's channel recovery.
 
 ### Breaking changes
 
