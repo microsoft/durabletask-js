@@ -22,6 +22,7 @@ import {
   ExportJobOperationRequest,
   DEFAULT_EXPORT_JOB_QUERY_PAGE_SIZE,
 } from "../models";
+import { validateExportJobDestination } from "../models/export-job-creation-options";
 import {
   EXPORT_JOB_ENTITY_NAME,
   EXECUTE_EXPORT_JOB_OPERATION_ORCHESTRATOR_NAME,
@@ -179,6 +180,7 @@ export class ExportHistoryJobClient {
       ...options,
       destination,
     };
+    validateExportJobDestination(optionsWithDestination, this.jobId);
 
     const request: ExportJobOperationRequest = {
       entityId: this.entityId.toString(),
