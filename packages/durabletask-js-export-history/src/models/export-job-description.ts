@@ -40,12 +40,12 @@ export interface ExportJobDescription {
   readonly orchestratorInstanceId?: string;
 
   /**
-   * The total number of instances scanned so far.
+   * Instances scanned, including those purged before export. Retries do not add to this count.
    */
   readonly scannedInstances: number;
 
   /**
-   * The total number of instances successfully exported so far.
+   * Instances successfully uploaded, excluding skipped and failed instances.
    */
   readonly exportedInstances: number;
 

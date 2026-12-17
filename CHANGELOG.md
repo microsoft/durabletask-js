@@ -109,6 +109,10 @@
 - Prevent shared or duplicate pending tasks from stranding `whenAll` orchestrations after all
   activities finish. Notify every dependent composite, preserve duplicate result positions,
   and detach completed `whenAny` groups from their remaining children.
+- In `@microsoft/durabletask-js-export-history`, retry list calls and failed exports up to
+  three attempts each. Count purged instances as scanned but not exported. If retries run
+  out, report progress and fail the job without moving its cursor. In-flight jobs keep
+  their original retry schedule until the next continue-as-new.
 - Preserve trailing external events in the same work item after `continueAsNew(..., true)`,
   rather than delivering them to abandoned listeners in the previous execution. Already-consumed
   events are not duplicated; `saveEvents=false` still discards unprocessed events. Case-insensitive

@@ -6,7 +6,7 @@ import { gzipSync } from "zlib";
 import { BlobServiceClient } from "@azure/storage-blob";
 import { ActivityContext, HistoryEvent, OrchestrationStatus, TaskHubGrpcClient } from "@microsoft/durabletask-js";
 import { ExportDestination, ExportFormat, ExportFormatKind, ExportHistoryStorageOptions } from "../models";
-import { ExportJobClientValidationError } from "../errors";
+import { ExportJobClientValidationError, isNotFoundError } from "../errors";
 
 /**
  * Export request for one orchestration instance.
@@ -38,9 +38,14 @@ export interface ExportResult {
   readonly instanceId: string;
 
   /**
-   * Whether the export was successful.
+   * Whether the activity completed without requiring a retry, including a skipped instance.
    */
   readonly success: boolean;
+
+  /**
+   * True if the instance no longer existed. No blob was written.
+   */
+  readonly skipped?: boolean;
 
   /**
    * The error message if the export failed.
@@ -101,6 +106,16 @@ function serializeInstanceData(historyEvents: HistoryEvent[], format: ExportForm
   }
 }
 
+// Only a missing instance is a skip. NOT_FOUND from payload or blob storage is an export failure.
+async function getInstanceMetadata(client: TaskHubGrpcClient, instanceId: string) {
+  try {
+    return await client.getOrchestrationState(instanceId, false);
+  } catch (error) {
+    if (isNotFoundError(error)) return undefined;
+    throw error;
+  }
+}
+
 /**
  * Creates the ExportInstanceHistoryActivity function.
  * This activity exports one orchestration instance's history to the configured blob destination.
@@ -133,15 +148,9 @@ export function createExportInstanceHistoryActivity(
     const instanceId = input.instanceId;
 
     try {
-      // Get instance metadata
-      const metadata = await client.getOrchestrationState(instanceId, true);
-
+      const metadata = await getInstanceMetadata(client, instanceId);
       if (!metadata) {
-        return {
-          instanceId,
-          success: false,
-          error: `Instance ${instanceId} not found`,
-        };
+        return { instanceId, success: true, skipped: true };
       }
 
       const completedTimestamp = metadata.lastUpdatedAt;
@@ -159,8 +168,14 @@ export function createExportInstanceHistoryActivity(
         };
       }
 
-      // Stream all history events
       const historyEvents = await client.getOrchestrationHistory(instanceId);
+      if (historyEvents.length === 0) {
+        // The history client maps NOT_FOUND to []. Confirm a concurrent purge before skipping.
+        if (!(await getInstanceMetadata(client, instanceId))) {
+          return { instanceId, success: true, skipped: true };
+        }
+        return { instanceId, success: false, error: `Instance ${instanceId} has no history` };
+      }
 
       // Create blob filename from hash of completed timestamp and instance ID
       const blobFileName = generateBlobFileName(completedTimestamp, instanceId, input.format);

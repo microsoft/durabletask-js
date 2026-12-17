@@ -27,7 +27,7 @@ import {
   EXECUTE_EXPORT_JOB_OPERATION_ORCHESTRATOR_NAME,
   getOrchestratorInstanceId,
 } from "../constants";
-import { ExportJobNotFoundError } from "../errors";
+import { ExportJobNotFoundError, isNotFoundError } from "../errors";
 
 /**
  * Client for managing export history jobs.
@@ -297,23 +297,4 @@ function matchesFilter(state: ExportJobState, filter: ExportJobQuery): boolean {
     filter.createdTo === undefined ||
     (state.createdAt !== undefined && new Date(state.createdAt) <= filter.createdTo);
   return statusMatches && createdFromMatches && createdToMatches;
-}
-
-/** gRPC status code for NOT_FOUND (well-known constant from the gRPC spec). */
-const GRPC_STATUS_NOT_FOUND = 5;
-
-/**
- * Checks whether an error is a gRPC NOT_FOUND error.
- *
- * Uses duck typing to inspect the error's `code` property without requiring
- * a direct dependency on `@grpc/grpc-js`. gRPC `ServiceError` objects always
- * carry a numeric `code` field matching the standard gRPC status codes.
- */
-function isNotFoundError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code: unknown }).code === GRPC_STATUS_NOT_FOUND
-  );
 }
