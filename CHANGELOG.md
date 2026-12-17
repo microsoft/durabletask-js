@@ -90,6 +90,9 @@
 - Abandon acquired worker work items when enabled payload hydration or unconverted output storage
   processing fails, awaiting shutdown-aware bounded release retries without creating fake business
   failures. Tokenless host processing preserves unconverted storage errors.
+- Complete entity V1/V2 batches instead of abandoning them on permanent output storage or size-limit
+  failures. Restore the original state or payload reference, discard outgoing actions, and replace
+  successes with non-retriable operation failures while preserving existing failures and correlation.
 - Apply payload externalization and UTF-8 size limits to native continue-as-new carryover history.
   Event metadata, ordering, and hydrated payload values are preserved.
 - Validate every eligible payload's UTF-8 size before starting uploads, preventing storage writes
