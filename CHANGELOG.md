@@ -113,6 +113,8 @@
   carryover through continue-as-new are preserved.
 - Make the Durable Task activity execution span active while user activity code runs, so
   spans created by activities inherit the correct parent across awaits and concurrent executions.
+- Roll back an entity operation's state changes and queued actions when JSON serialization
+  of its result fails. The next operation sees the last successfully committed state.
 - Preserve received structured failure `properties` in task errors, retry callbacks, client
   state/history, entity failures, and testing. Forward them with rethrown task failure chains.
   Empty wire maps remain `undefined`; arbitrary JavaScript `Error` fields are not collected.
