@@ -316,13 +316,15 @@ export class OrchestrationExecutor {
     const inputField = executionStartedEvent?.getInput();
     const input = isEmpty(inputField) ? undefined : parseJsonField(inputField);
 
-    // This does not execute the generator, it creates it
-    // since we create an async iterator, we await the creation (so we can use await in the generator itself beside yield)
     const result = await fn(ctx, input);
 
-    const isAsyncGenerator = typeof result?.[Symbol.asyncIterator] === "function";
-    if (isAsyncGenerator) {
-      // Start the orchestrator's generator function
+    // Strings and arrays are iterable outputs, but only generators can receive task results and failures.
+    const isGenerator =
+      typeof result?.[Symbol.asyncIterator] === "function" ||
+      (typeof result?.[Symbol.iterator] === "function" &&
+        typeof result.next === "function" &&
+        typeof result.throw === "function");
+    if (isGenerator) {
       await ctx.run(result);
     } else {
       const resultType = Object.prototype.toString.call(result);

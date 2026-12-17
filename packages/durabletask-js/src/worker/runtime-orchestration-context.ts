@@ -16,7 +16,7 @@ import { TimerTask } from "../task/timer-task";
 import { TaskOptions, SubOrchestrationOptions, isRetryPolicy, isRetryHandler } from "../task/options";
 import { toAsyncRetryHandler } from "../task/retry/retry-handler";
 import { TActivity } from "../types/activity.type";
-import { TOrchestrator } from "../types/orchestrator.type";
+import { TOrchestrator, TOrchestratorGenerator } from "../types/orchestrator.type";
 import { Task } from "../task/task";
 import { StopIterationError } from "./exception/stop-iteration-error";
 import { mapToRecord } from "../utils/tags.util";
@@ -32,7 +32,7 @@ import { OrchestrationStateError } from "../task/exception/orchestration-state-e
 import { resolveMaximumTimerInterval } from "./timer-interval";
 
 export class RuntimeOrchestrationContext extends OrchestrationContext {
-  _generator?: Generator<Task<any>, any, any>;
+  _generator?: TOrchestratorGenerator;
   _previousTask?: Task<any>;
   _isReplaying: boolean;
   _isComplete: boolean;
@@ -131,7 +131,7 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
    *
    * @param generator
    */
-  async run(generator: Generator<Task<any>, any, any>) {
+  async run(generator: TOrchestratorGenerator) {
     this._generator = generator;
 
     // Start the generator
@@ -195,15 +195,8 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
         throw new Error("The orchestrator generator yielded a non-Task object");
       } else if (this._previousTask.isComplete) {
         while (true) {
-          // Resume the generator. This will either return a Task or raise StopIteration if it's done.
-          // @todo: Should we check for possible infinite loops here?
-          // python: next_task = self._generator.send(self._previous_task.get_result())
-
-          // This returns a Promise that we will not await yet
-          // the generator will return an IteratorResult with its next value
-          // note that we are working with an AsyncGenerator, so we should await
-          // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Generator/next
-          const { done, value } = await this._generator.next(this._previousTask.getResult());
+          const taskResult: unknown = this._previousTask.getResult();
+          const { done, value } = await this._generator.next(taskResult);
 
           // If we are done, raise StopIteration
           if (done) {
