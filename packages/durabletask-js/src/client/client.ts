@@ -222,19 +222,29 @@ export class TaskHubGrpcClient {
     if (recoverChannel) {
       const observe: grpc.Interceptor = (options, nextCall) => {
         const channel = (options as ChannelCallOptions)[CALL_CHANNEL];
+        // Count the call only once downstream interceptors have built it, so a synchronous throw leaves no phantom.
+        const call = nextCall(options);
+        if (channel) channel.calls++;
         let cancelledLocally = false;
         let finished = false;
-        return new grpc.InterceptingCall(nextCall(options), {
+        const finish = (code?: grpc.status) => {
+          if (!channel || finished) return;
+          finished = true;
+          this._finishChannelCall(channel, code, options.method_definition, cancelledLocally);
+        };
+        return new grpc.InterceptingCall(call, {
           start: (metadata, _listener, next) => {
-            next(metadata, {
-              onReceiveStatus: (status, forward) => {
-                if (channel && !finished) {
-                  finished = true;
-                  this._finishChannelCall(channel, status.code, options.method_definition, cancelledLocally);
-                }
-                forward(status);
-              },
-            });
+            try {
+              next(metadata, {
+                onReceiveStatus: (status, forward) => {
+                  finish(status.code);
+                  forward(status);
+                },
+              });
+            } catch (error) {
+              finish();
+              throw error;
+            }
           },
           cancel: (next) => {
             cancelledLocally = true;
@@ -249,7 +259,6 @@ export class TaskHubGrpcClient {
         // Resolve the channel when grpc-js dispatches each call, after async preparation and on every retry.
         callInvocationTransformer: (properties: grpc.CallProperties<unknown, unknown>) => {
           const channel = this._activeChannel!;
-          channel.calls++;
           const callOptions: ChannelCallOptions = { ...properties.callOptions, [CALL_CHANNEL]: channel };
           return { ...properties, channel: channel.channel, callOptions };
         },
@@ -278,7 +287,7 @@ export class TaskHubGrpcClient {
 
   private _finishChannelCall(
     channel: ClientChannel,
-    code: grpc.status,
+    code: grpc.status | undefined,
     method: grpc.InterceptorOptions["method_definition"],
     cancelledLocally: boolean,
   ): void {
@@ -287,8 +296,15 @@ export class TaskHubGrpcClient {
       if (channel.calls === 0 && this._retiredChannels.has(channel)) this._closeRetiredChannel(channel);
       return;
     }
-    // A local cancellation says nothing about the transport, so it neither counts nor resets the streak.
-    if (method.requestStream || method.responseStream || (code === grpc.status.CANCELLED && cancelledLocally)) return;
+    // A call that failed before dispatch or was cancelled locally says nothing about the transport.
+    if (
+      code === undefined ||
+      method.requestStream ||
+      method.responseStream ||
+      (code === grpc.status.CANCELLED && cancelledLocally)
+    ) {
+      return;
+    }
     this._observeUnaryStatus(code, method.path);
   }
 
@@ -329,6 +345,8 @@ export class TaskHubGrpcClient {
     this._lastChannelRecreate = performance.now();
     if (this._payloadCancellation.signal.aborted || !this._activeChannel) return;
     this._logChannelRecovery(() => ClientLogs.recreatingChannel(this._logger, failures));
+    // The logger is user code and may have stopped the client.
+    if (this._payloadCancellation.signal.aborted) return;
 
     let replacement: grpc.ChannelInterface;
     try {
@@ -336,6 +354,10 @@ export class TaskHubGrpcClient {
       replacement = this._grpcClient.createChannel({ "grpc.use_local_subchannel_pool": 1 });
     } catch (error) {
       this._logChannelRecovery(() => ClientLogs.channelRecreateFailed(this._logger, error));
+      return;
+    }
+    if (this._payloadCancellation.signal.aborted) {
+      replacement.close();
       return;
     }
 

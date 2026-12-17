@@ -376,6 +376,71 @@ describe("Client gRPC channel recovery", () => {
     expect(() => client["_recreateChannel"](1)).not.toThrow();
   });
 
+  it.each(["warning", "creation"] as const)(
+    "does not publish a replacement when the client stops during the recovery %s",
+    async (stage) => {
+      let stopped: Promise<void> | undefined;
+      let created: grpc.ChannelInterface | undefined;
+      const logger = new NoOpLogger();
+      if (stage === "warning") {
+        jest.spyOn(logger, "logEvent").mockImplementation((_level, event) => {
+          if (event.eventId === 80) stopped ??= client.stop();
+        });
+      }
+      create({ channelRecreateFailureThreshold: 1, logger });
+      const real = GrpcClient.prototype.createChannel;
+      const createChannel = jest.spyOn(GrpcClient.prototype, "createChannel").mockImplementation(function (
+        this: GrpcClient,
+        ...args: Parameters<GrpcClient["createChannel"]>
+      ) {
+        stopped ??= client.stop();
+        created = real.apply(this, args);
+        return created;
+      });
+      const original = active();
+      await fail(1);
+      await nextTurn();
+      await stopped;
+      expect(active()).toBe(original);
+      if (stage === "warning") expect(createChannel).not.toHaveBeenCalled();
+      else expect(isShutDown(created!)).toBe(true);
+
+      const received = calls.length;
+      await expect(client.getOrchestrationState("0")).rejects.toBeDefined();
+      expect(calls).toHaveLength(received);
+    },
+  );
+
+  it.each(["interceptor", "start"] as const)(
+    "does not count a call whose %s throws synchronously, so the idle channel closes on rotation",
+    async (stage) => {
+      const failure = new Error(`test ${stage} failure`);
+      let throwNext = false;
+      const interceptor: grpc.Interceptor = (options, nextCall) => {
+        if (throwNext && stage === "interceptor") throw failure;
+        return new grpc.InterceptingCall(nextCall(options), {
+          start: (metadata, listener, next) => {
+            if (throwNext) throw failure;
+            next(metadata, listener);
+          },
+        });
+      };
+      create({ channelRecreateFailureThreshold: 1, options: { interceptors: [interceptor] } });
+      const original = active();
+      throwNext = true;
+      await expect(client.getOrchestrationState("0")).rejects.toBe(failure);
+      throwNext = false;
+      expect(original.calls).toBe(0);
+      expect(client["_consecutiveChannelFailures"]).toBe(0);
+
+      await fail(1);
+      await nextTurn();
+      expect(active()).not.toBe(original);
+      expect(client["_retiredChannels"].size).toBe(0);
+      expect(isShutDown(original.channel)).toBe(true);
+    },
+  );
+
   it("cancels a queued recreation when the client closes", async () => {
     create({ channelRecreateFailureThreshold: 1 });
     const createChannel = jest.spyOn(GrpcClient.prototype, "createChannel");
