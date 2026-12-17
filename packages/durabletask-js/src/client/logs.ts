@@ -23,7 +23,6 @@ const CATEGORY_CLIENT = "Microsoft.DurableTask.Client";
 // ── Event IDs (matching .NET) ────────────────────────────────────────────────
 
 /** @internal */ export const EVENT_SCHEDULING_ORCHESTRATION = 40;
-/** @internal */ export const EVENT_WAITING_FOR_INSTANCE_START = 42;
 /** @internal */ export const EVENT_WAITING_FOR_INSTANCE_COMPLETION = 43;
 /** @internal */ export const EVENT_TERMINATING_INSTANCE = 44;
 /** @internal */ export const EVENT_PURGING_INSTANCE_METADATA = 45;
@@ -61,18 +60,6 @@ export function schedulingOrchestration(
     category: CATEGORY_CLIENT,
     properties: { instanceId, name, sizeInBytes },
   }, `Scheduling new ${name} orchestration with instance ID '${instanceId}' and ${sizeInBytes} bytes of input data.`);
-}
-
-/**
- * Logs that the client is waiting for an instance to start.
- * Matches .NET EventId 42: "Waiting for instance '{instanceId}' to start."
- */
-export function waitingForInstanceStart(logger: Logger, instanceId: string): void {
-  emitLog(logger, "info", {
-    eventId: EVENT_WAITING_FOR_INSTANCE_START,
-    category: CATEGORY_CLIENT,
-    properties: { instanceId },
-  }, `Waiting for instance '${instanceId}' to start.`);
 }
 
 /**

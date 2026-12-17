@@ -27,7 +27,7 @@ jobs:
           - script: npm ci --ignore-scripts
             displayName: "npm ci"
           
-          # Build all packages (each workspace's build script runs its own prebuild)
+          # Build all packages
           - script: npm run build
             displayName: "npm run build (all packages)"
           
