@@ -13,6 +13,9 @@ export interface OrchestrationFilter {
   createdTimeFrom?: Date;
   /** Select orchestration instances created at or before this time. */
   createdTimeTo?: Date;
-  /** Select orchestration instances whose runtime status matches any value in this array. */
+  /**
+   * Select instances matching any of these case-sensitive {@link OrchestrationRuntimeStatus} values.
+   * An unknown entry rejects the entire query or purge with a `TypeError` before any request is sent.
+   */
   runtimeStatus?: OrchestrationRuntimeStatus[];
 }
