@@ -220,9 +220,16 @@ outstanding work. An accepted abandon leaves the stream open. A stale completion
 The worker still attempts abandonment; `NOT_FOUND` on abandon does not confirm release.
 The worker does not rerun work locally or cancel a
 long-running activity during recovery; after the deadline, it can overlap a redelivery.
-Other gRPC backends keep their existing behavior unless `reconnectOnUnconfirmedAbandonment`
-is set to `true`. Opt in only if disconnect releases outstanding deliveries and stale
-completion tokens are rejected.
+On other gRPC backends, reconnecting after unconfirmed abandonment requires
+`reconnectOnUnconfirmedAbandonment: true`. Opt in only if disconnect releases
+outstanding deliveries and stale completion tokens are rejected.
+
+When the backend requests streamed orchestration history, the worker waits for the entire
+stream before replay. If it cannot fetch metadata for the history RPC or the stream is interrupted,
+the worker tries to abandon the work item for redelivery, even with stream recovery disabled.
+It does not replay partial history or fall back to inline history. If the stream ends normally
+but neither the stream nor the new events contain `ExecutionStarted`, the worker reports
+the orchestration as `Failed`.
 
 The ten-send limit applies to one RPC retry sequence, **not** to the number of times DTS
 can deliver the work. For example, an activity can perform a side effect and return a result

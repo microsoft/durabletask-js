@@ -23,6 +23,7 @@ import { EntityFactory } from "../entities/task-entity";
 import { StringValue } from "google-protobuf/google/protobuf/wrappers_pb";
 import { Logger, ConsoleLogger } from "../types/logger.type";
 import { ExponentialBackoff, sleep, withTimeout } from "../utils/backoff.util";
+import { toErrorMessage } from "../utils/error.util";
 import { VersioningOptions, VersionMatchStrategy, VersionFailureStrategy } from "./versioning-options";
 import { WorkItemFilters, generateWorkItemFiltersFromRegistry, toGrpcWorkItemFilters } from "./work-item-filters";
 import { compareVersions } from "../utils/versioning.util";
@@ -64,6 +65,13 @@ type WorkItemStreamResult = {
 };
 
 type SettlementResult = "settled" | "completionFailed" | "abandonmentUnconfirmed" | "notSent";
+
+class HistoryReadError extends Error {
+  constructor(cause: unknown) {
+    super(`Failed to read orchestration history: ${toErrorMessage(cause)}`, { cause });
+    this.name = "HistoryReadError";
+  }
+}
 
 /**
  * Options for creating a TaskHubGrpcWorker.
@@ -1070,7 +1078,10 @@ export class TaskHubGrpcWorker {
         if (result !== "completionFailed" || !this._reconnectOnUnconfirmedAbandonment) return result;
       } catch (error) {
         onError(error instanceof Error ? error : new Error(String(error)));
-        if (!this._payloads && !this._reconnectOnUnconfirmedAbandonment) return "notSent";
+        // A failed history read occurs before replay, so it can be abandoned even without stream recovery.
+        if (!(error instanceof HistoryReadError) && !this._payloads && !this._reconnectOnUnconfirmedAbandonment) {
+          return "notSent";
+        }
       }
       if (signal?.aborted) return "notSent";
       return this._settle(abandon, (error) => WorkerLogs.workerError(this._logger, error), "abandonmentUnconfirmed");
@@ -1236,20 +1247,21 @@ export class TaskHubGrpcWorker {
     }
 
     if (req.getRequireshistorystreaming()) {
+      let pastEvents: pb.HistoryEvent[];
       try {
-        const pastEvents = await this._streamOrchestrationHistory(req, stub, retrySignal);
+        pastEvents = await this._streamOrchestrationHistory(req, stub, retrySignal);
         retrySignal?.throwIfAborted();
-        if (
-          !pastEvents.some((event) => event.hasExecutionstarted()) &&
-          !req.getNeweventsList().some((event) => event.hasExecutionstarted())
-        ) {
-          throw new Error("The provided orchestration history was incomplete");
-        }
-        req.setPasteventsList(pastEvents);
-      } catch (e: unknown) {
+      } catch (error) {
         if (retrySignal?.aborted) return "notSent";
-        if (e instanceof PayloadHydrationError) throw e.cause;
-        const error = e instanceof Error ? e : new Error(String(e));
+        if (error instanceof PayloadHydrationError) throw error.cause;
+        throw new HistoryReadError(error);
+      }
+
+      if (
+        !pastEvents.some((event) => event.hasExecutionstarted()) &&
+        !req.getNeweventsList().some((event) => event.hasExecutionstarted())
+      ) {
+        const error = new Error("The provided orchestration history was incomplete");
         WorkerLogs.executionError(this._logger, instanceId, error);
         const res = new pb.OrchestratorResponse();
         res.setInstanceid(instanceId);
@@ -1264,6 +1276,7 @@ export class TaskHubGrpcWorker {
         ]);
         return complete(res);
       }
+      req.setPasteventsList(pastEvents);
     }
 
     // Check version compatibility if versioning is enabled
