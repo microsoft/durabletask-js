@@ -69,7 +69,8 @@ describe("export history pagination", () => {
       ...job,
       checkpoint: { lastInstanceKey: "legacy-key" },
     });
-    expect(activity).toHaveBeenCalledWith(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME, {
+    expect(activity.mock.calls[0][0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+    expect(activity.mock.calls[0][1]).toEqual({
       ...filter,
       completedTimeTo: pollTime,
       maxInstancesPerBatch: 7,
@@ -91,7 +92,8 @@ describe("export history pagination", () => {
     ctx._currentUtcDatetime = nextPoll;
     await run.next();
     await run.next(JSON.parse(JSON.stringify({ ...job, checkpoint })));
-    expect(activity).toHaveBeenLastCalledWith(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME, {
+    expect(activity.mock.lastCall?.[0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+    expect(activity.mock.lastCall?.[1]).toEqual({
       ...filter,
       completedTimeFrom: pollTime,
       completedTimeTo: nextPoll,
@@ -117,6 +119,7 @@ describe("export history pagination", () => {
     expect(continueAsNew).toHaveBeenCalledWith(expect.objectContaining(input), false);
 
     const resumed = await start({ ...job, checkpoint }, continueAsNew.mock.calls[0][0], later);
+    expect(resumed.activity.mock.calls[0][0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
     expect(resumed.activity.mock.calls[0][1]).toEqual({
       ...filter,
       ...checkpoint,
@@ -153,7 +156,8 @@ describe("export history pagination", () => {
       input,
       later,
     );
-    expect(activity).toHaveBeenCalledWith(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME, {
+    expect(activity.mock.calls[0][0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+    expect(activity.mock.calls[0][1]).toEqual({
       ...JSON.parse(JSON.stringify(batch.config.filter)),
       lastInstanceKey: "cursor",
       maxInstancesPerBatch: 7,
@@ -177,10 +181,12 @@ describe("export history pagination", () => {
     });
     await run.next();
     await run.next(JSON.parse(JSON.stringify({ ...batch, checkpoint })));
-    expect(activity).toHaveBeenLastCalledWith(
-      LIST_TERMINAL_INSTANCES_ACTIVITY_NAME,
-      expect.objectContaining(checkpoint),
-    );
+    expect(activity.mock.lastCall?.[0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+    expect(activity.mock.lastCall?.[1]).toEqual({
+      ...JSON.parse(JSON.stringify(batch.config.filter)),
+      ...checkpoint,
+      maxInstancesPerBatch: 7,
+    });
     await run.next(page);
     expect(entity).toHaveBeenLastCalledWith(expect.anything(), "markAsCompleted");
     expect(timer).not.toHaveBeenCalled();
@@ -192,7 +198,8 @@ describe("export history pagination", () => {
       { ...state, checkpoint: { lastInstanceKey: "old" } },
       legacy,
     );
-    expect(activity).toHaveBeenCalledWith(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME, {
+    expect(activity.mock.calls[0][0]).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+    expect(activity.mock.calls[0][1]).toEqual({
       ...JSON.parse(JSON.stringify(state.config.filter)),
       lastInstanceKey: "old",
       maxInstancesPerBatch: 7,
