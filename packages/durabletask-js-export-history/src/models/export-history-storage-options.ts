@@ -17,6 +17,7 @@ export interface ExportHistoryStorageOptions {
 
   /**
    * An optional default prefix for blob names within the container.
+   * When used, it must not contain a slash-separated segment equal to `.` or `..`.
    */
   prefix?: string;
 }

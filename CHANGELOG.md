@@ -99,6 +99,8 @@
   and token mutations for deterministically oversized messages. Precancellation, worker failure
   conversion, and bounded I/O error handling are preserved; transient I/O or submission failures
   can still leave stored payloads.
+- Reject history export job IDs, prefixes, and blob names with a slash-separated segment equal
+  to `.` or `..` before upload. Dotted names such as `v1.2` remain valid.
 - Skip store-recognized payload tokens before externalization size checks and uploads, so retries
   of already or partially externalized messages hydrate back to the original data in one pass.
 - Preserve canceled payload processing as an error instead of a permanent worker failure, even
