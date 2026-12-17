@@ -120,6 +120,15 @@ describe("TaskHubGrpcClient purge", () => {
     });
   });
 
+  it("rejects an oversized filter timeout before dispatching the purge", async () => {
+    jest.useFakeTimers();
+    criteria.setTimeout(2_147_483_648);
+    const result = client.purgeOrchestration(criteria);
+    expect(jest.getTimerCount()).toBe(0);
+    await expect(result).rejects.toBeInstanceOf(RangeError);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it("keeps the filter timeout local without canceling or retrying the RPC", async () => {
     jest.useFakeTimers();
     criteria.setTimeout(50);

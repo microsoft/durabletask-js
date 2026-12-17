@@ -214,12 +214,14 @@ describe.each([
     jest.useRealTimers();
   });
 
-  it("cancels the underlying RPC when the total timeout expires", async () => {
-    const result = wait("instance", undefined, 1);
+  it.each([1, 2_147_483.647])("cancels the underlying RPC after %s seconds", async (timeout) => {
+    const result = wait("instance", undefined, timeout);
     const assertion = expect(result).rejects.toThrow(
-      `Timed out waiting for orchestration 'instance' to ${verb} after 1s`,
+      `Timed out waiting for orchestration 'instance' to ${verb} after ${timeout}s`,
     );
-    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(timeout * 1000 - 1);
+    expect(cancel).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
     await assertion;
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
@@ -405,10 +407,12 @@ describe.each([
     expect(jest.getTimerCount()).toBe(0);
   });
 
-  it.each([-1, NaN, Infinity, -Infinity])("rejects invalid timeout %s before starting a call", async (timeout) => {
-    await expect(wait("instance", undefined, timeout)).rejects.toBeInstanceOf(RangeError);
-    expect(rpc).not.toHaveBeenCalled();
+  it.each([-1, NaN, Infinity, -Infinity, 2_147_483.648])("rejects invalid timeout %s before RPC", async (timeout) => {
+    const result = wait("instance", undefined, timeout);
     expect(jest.getTimerCount()).toBe(0);
+    await expect(result).rejects.toBeInstanceOf(RangeError);
+    expect(metadataGenerator).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   if (method === "waitForOrchestrationStart") {

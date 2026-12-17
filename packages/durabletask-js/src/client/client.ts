@@ -14,7 +14,7 @@ import { newOrchestrationState } from "../orchestration";
 import { OrchestrationState } from "../orchestration/orchestration-state";
 import { GrpcClient } from "./client-grpc";
 import { OrchestrationStatus, toProtobuf, fromProtobuf } from "../orchestration/enum/orchestration-status.enum";
-import { raceWithTimeout } from "../utils/timeout.util";
+import { raceWithTimeout, validateTimeoutMs } from "../utils/timeout.util";
 import { TimeoutError } from "../exception/timeout-error";
 import { ExponentialBackoff } from "../utils/backoff.util";
 import { PurgeResult } from "../orchestration/orchestration-purge-result";
@@ -467,6 +467,7 @@ export class TaskHubGrpcClient {
    *                                  inputs, outputs (true) or omit them (false).
    * @param {number} timeout - The total time, in seconds, to wait, including metadata generation. Defaults to 60.
    * @param {AbortSignal} signal - Optional cancellation signal. Rejects with its reason without terminating the orchestration.
+   * @throws {RangeError} If timeout is not finite, is negative, or exceeds 2,147,483.647 seconds.
    * @throws {TimeoutError} If the timeout expires. The pending RPC is cancelled.
    * @returns {Promise<OrchestrationState | undefined>} A Promise that resolves to the orchestrator instance metadata
    *                                               or undefined if no such instance is found.
@@ -509,6 +510,7 @@ export class TaskHubGrpcClient {
    *                                  inputs, outputs (true) or omit them (false).
    * @param {number} timeout - The total time, in seconds, to wait, including metadata generation and retries. Defaults to 60.
    * @param {AbortSignal} signal - Optional cancellation signal. Rejects with its reason without terminating the orchestration.
+   * @throws {RangeError} If timeout is not finite, is negative, or exceeds 2,147,483.647 seconds.
    * @throws {TimeoutError} If the timeout expires. The pending RPC is cancelled.
    * @returns {Promise<OrchestrationState | undefined>} A Promise that resolves to the orchestrator instance metadata
    *                                               or undefined if no such instance is found.
@@ -576,9 +578,7 @@ export class TaskHubGrpcClient {
     wait: (signal: AbortSignal) => Promise<pb.GetInstanceResponse>,
   ): Promise<pb.GetInstanceResponse> {
     const timeoutMs = timeout * 1000;
-    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
-      throw new RangeError(`timeoutMs must be a finite number >= 0, got ${timeoutMs}`);
-    }
+    validateTimeoutMs(timeoutMs);
     signal?.throwIfAborted();
 
     const controller = new AbortController();
@@ -896,6 +896,7 @@ export class TaskHubGrpcClient {
    * @param value - The unique ID of the orchestration instance to purge or orchestration instance filter criteria used
    * to determine which instances to purge.
    * @param options - Optional options to control the purge behavior, such as recursive purging of sub-orchestrations.
+   * @throws {RangeError} If the filter timeout is not finite, is negative, or exceeds 2,147,483,647 milliseconds.
    * @returns A Promise that resolves to a {@link PurgeResult} or `undefined` if the purge operation was not successful.
    */
   async purgeOrchestration(
@@ -940,6 +941,8 @@ export class TaskHubGrpcClient {
       req.setPurgeinstancefilter(filter);
       req.setRecursive(options?.recursive ?? false);
       const timeout = purgeInstanceCriteria.getTimeout();
+      // Validate before dispatch: raceWithTimeout receives an already-started purge.
+      validateTimeoutMs(timeout);
 
       ClientLogs.purgingInstances(
         this._logger,
