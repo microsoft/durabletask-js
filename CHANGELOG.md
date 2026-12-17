@@ -32,9 +32,6 @@
 - Align core and test worker timers with Python: three-day segments by default and
   `maximumTimerIntervalMs` override (`null`, zero, or negative disables segmentation).
   Positive fractions round up to milliseconds to match JavaScript Date precision.
-- Add `cancel()` and `isCanceled` to `waitForExternalEvent<T>()` tasks so an abandoned
-  wait can be removed without consuming the next event. `whenAny` still leaves losing
-  tasks active for reuse.
 - Add .NET-aligned worker history streaming: hydrate service-selected history before
   version checks and replay. History errors produce a Failed completion; shutdown
   cancels without submitting completion.
@@ -42,6 +39,9 @@
 - Add `ConcurrencyOptions` to configure the orchestration, activity, and entity concurrency
   hints sent by `TaskHubGrpcWorker` to the backend.
 - Add an optional `newVersion` parameter to `OrchestrationContext.continueAsNew()` for version migrations.
+- Add `cancel()` and `isCanceled` to `waitForExternalEvent<T>()` tasks so an abandoned
+  wait can be removed without consuming the next event. `whenAny` still leaves losing
+  tasks active for reuse.
 - Implement entity support in the in-memory testing backend ([#341](https://github.com/microsoft/durabletask-js/pull/341))
 - Add the top-level `StartOrchestrationOptions.dedupeStatuses` option, `ValidDedupeStatuses`, and
   `OrchestrationAlreadyExistsError`, aligned with the .NET status-based duplicate rejection and
