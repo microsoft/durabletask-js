@@ -101,6 +101,8 @@
   without replacing earlier I/O failures with a later cancellation reason.
 - Include rewind-history input in payload hydration, externalization, and UTF-8 size preflight,
   preserving the rewind reason and metadata.
+- Advance `currentUtcDateTime` when an in-memory test orchestration resumes, so relative timers
+  use the new dispatch time instead of the original start time. Replay uses the recorded times.
 - Prevent shared or duplicate pending tasks from stranding `whenAll` orchestrations after all
   activities finish. Notify every dependent composite, preserve duplicate result positions,
   and detach completed `whenAny` groups from their remaining children.
