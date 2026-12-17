@@ -41,6 +41,8 @@
   native DTS timers. Functions connected to DTS still inherits the core three-day default.
 - Select TLS from the Azure-managed endpoint scheme independently of authentication, and require explicit opt-in
   before sending token credentials over an insecure endpoint.
+- Let clients and workers reuse an unexpired access token after a transient refresh failure,
+  without extending the token's lifetime.
 
 ## v0.4.0 (2026-07-31)
 
