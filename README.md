@@ -168,7 +168,11 @@ await waiting; // Rejects with controller.signal.reason (an AbortError by defaul
 ```
 
 The timeout is in seconds (default: 60) and includes metadata generation and all retry delays.
-Timeouts reject with `TimeoutError` and cancel the pending RPC. Completion waits recover from
+Both methods reject with `RangeError` before sending an RPC if the timeout is not finite,
+is negative, or exceeds 2,147,483.647 seconds (about 24.9 days). This check does not limit
+durable timers created with `createTimer()`.
+
+An expired wait rejects with `TimeoutError` and cancels the pending RPC. Completion waits recover from
 server `DEADLINE_EXCEEDED` responses with backoff, without resetting that total timeout;
 start waits and other errors are not retried by this wait logic. A later wait can still observe
 the orchestration's result after a previous wait was cancelled or timed out.

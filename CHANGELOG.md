@@ -140,6 +140,8 @@
   the computed response without rerunning user code. Bound SDK sends to ten with shutdown-aware backoff.
 - Cancel pending client wait RPCs on timeout or cancellation without terminating the orchestration.
   Retry server `DEADLINE_EXCEEDED` responses for completion waits with backoff within the original total timeout.
+- Reject timeouts above 2,147,483,647 ms with `RangeError` before sending a client wait or
+  filtered purge RPC. Node.js would otherwise shorten these timeouts to 1 ms.
 - Bound each worker sidecar hello attempt to 30 seconds, retry failed connections, and cancel
   pending hello calls and reconnect delays when the worker stops.
 - Align worker stream recovery with the .NET SDK: reconnect after 120 seconds without a message
