@@ -77,8 +77,10 @@ changed:
   polling that honors `Retry-After` via durable timers. **Trust-boundary change:** in v3 the Functions
   **host** extension executed the HTTP request; here it runs as a durable **activity inside your
   app/worker process** (via `fetch`). Outbound network path, source identity, and firewall/VNet rules
-  therefore follow the worker process, not the host — re-verify egress and any IP allow-lists. A
-  managed-identity `tokenSource` requires the optional
+  therefore follow the worker process, not the host — re-verify egress and any IP allow-lists.
+  For APIs that support managed identity, prefer `tokenSource: new df.ManagedIdentityTokenSource(resource)`
+  over passing an access token in `headers`. Set `resource` to the target API's Microsoft Entra
+  resource identifier. The HTTP activity acquires the token at execution time using the optional
   [`@azure/identity`](https://www.npmjs.com/package/@azure/identity) package
   (`npm install @azure/identity`); without it, a request that uses a `tokenSource` throws a clear error.
   A behavior note and several deliberate hardening/compat differences from v3:
@@ -396,6 +398,10 @@ are `@deprecated`):
 | `client.resume(id)`                                     | `client.resumeOrchestration(id)`                                        |
 | `client.rewind(id, reason)`                             | `client.rewindInstance(id, reason)`                                     |
 | `client.restart(id, restartWithNewInstanceId?)`         | `client.restartOrchestration(id, restartWithNewInstanceId?)`            |
+
+`client.getStatusAll()` and `client.getStatusBy(filter)` omit the internal polling sub-orchestrations
+created by `context.df.callHttp()`. This filtering affects only these two lists. It does not change
+persisted inputs, `client.getStatus(id)`, or the core `client.getAllInstances()` query.
 
 ## Status
 
