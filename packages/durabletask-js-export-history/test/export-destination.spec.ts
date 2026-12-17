@@ -2,7 +2,13 @@
 // Licensed under the MIT License.
 
 import { BlobServiceClient } from "@azure/storage-blob";
-import { ActivityContext, EntityInstanceId, OrchestrationState, OrchestrationStatus } from "@microsoft/durabletask-js";
+import {
+  ActivityContext,
+  EntityInstanceId,
+  HistoryEventType,
+  OrchestrationState,
+  OrchestrationStatus,
+} from "@microsoft/durabletask-js";
 import {
   createExportFormat,
   createExportInstanceHistoryActivity,
@@ -112,7 +118,9 @@ describe("Export destination names", () => {
     client.scheduleNewOrchestration.mockResolvedValue("create");
     client.waitForOrchestrationCompletion.mockResolvedValue(completed);
     client.getOrchestrationState.mockResolvedValue(completed);
-    client.getOrchestrationHistory.mockResolvedValue([]);
+    client.getOrchestrationHistory.mockResolvedValue([
+      { eventId: 0, timestamp: completed.createdAt, type: HistoryEventType.ExecutionStarted, name: completed.name },
+    ]);
     const exportClient = new ExportHistoryClient(client, { ...storage, prefix: "." });
     const destination = { container: "exports", prefix: ".archive/v1.2/a..b/" };
     const options = createExportJobCreationOptions({ ...job, destination });
