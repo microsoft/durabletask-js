@@ -54,6 +54,8 @@
   do not count. The triggering call still fails; later calls and retries use the fresh connection,
   and idle retired connections close immediately. Tune it with `channelRecreateFailureThreshold`
   (non-positive disables) and `minChannelRecreateIntervalMs`.
+- Run synchronous `function*` orchestrators through the same task scheduling and replay path as
+  `async function*` instead of completing with `{}` without executing their bodies.
 - Add opt-in `reconnectOnUnconfirmedAbandonment` for gRPC workers: when abandonment cannot
   be confirmed, drain and reconnect only the affected work-item stream.
 - Keep a client's and a worker's calls on the backend that served them: each client and worker now
@@ -93,6 +95,9 @@
 - Abandon acquired worker work items when enabled payload hydration or unconverted output storage
   processing fails, awaiting shutdown-aware bounded release retries without creating fake business
   failures. Tokenless host processing preserves unconverted storage errors.
+- Complete entity V1/V2 batches instead of abandoning them on permanent output storage or size-limit
+  failures. Restore the original state or payload reference, discard outgoing actions, and replace
+  successes with non-retriable operation failures while preserving existing failures and correlation.
 - Apply payload externalization and UTF-8 size limits to native continue-as-new carryover history.
   Event metadata, ordering, and hydrated payload values are preserved.
 - Validate every eligible payload's UTF-8 size before starting uploads, preventing storage writes
@@ -113,6 +118,9 @@
   rather than delivering them to abandoned listeners in the previous execution. Already-consumed
   events are not duplicated; `saveEvents=false` still discards unprocessed events. Case-insensitive
   event-name matching, per-name FIFO ordering, and payload values are unchanged.
+- Preserve arrival order across names for unconsumed external events in `continueAsNew(..., true)`.
+  Earlier workers grouped events by name, which could change the winner of `whenAny` in the
+  next execution. Already committed history is unchanged.
 - Handle external event names such as `constructor` and `__proto__` without failing the
   orchestration. Case-insensitive matching, per-name FIFO ordering, and unprocessed-event
   carryover through continue-as-new are preserved.
@@ -131,6 +139,8 @@
   unversioned child default, so concrete empty-version work-item filters can match them.
 - Reject uninitialized `whenAll` results after a canceled child's completion callback throws,
   rather than allowing a caught cancellation followed by `yield` to report success.
+- Prevent late timers from scheduling activity or sub-orchestration retries or additional
+  timer segments after an orchestration completes, is terminated, or calls `continueAsNew()`.
 - Align worker response cancellation with .NET: `stop()` cancels initial sends as well
   as retries and backoff for all work items. Work finishing after stop no longer sends a response.
 - Retry worker completion and version-rejection responses on transient gRPC failures, reusing

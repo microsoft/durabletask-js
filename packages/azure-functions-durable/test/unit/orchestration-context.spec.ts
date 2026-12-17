@@ -394,8 +394,7 @@ describe("wrapOrchestrator", () => {
     expect(wrapped).not.toBe(classic);
 
     const { ctx, raw } = createFakeCoreContext();
-    // The engine gates on Symbol.asyncIterator: the wrapper MUST return an async generator or the
-    // core executor never drives it (it would complete immediately with the raw return value).
+    // The adapter still exposes an async generator when wrapping a classic synchronous handler.
     const gen = wrapped(ctx, "INPUT") as AsyncGenerator<unknown, unknown, unknown>;
     expect(typeof (gen as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator]).toBe("function");
 

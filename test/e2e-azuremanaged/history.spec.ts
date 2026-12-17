@@ -306,6 +306,35 @@ describe("getOrchestrationHistory E2E Tests", () => {
     expect(taskCompletedEvents[0].result).toBe(JSON.stringify(6));
   }, 31000);
 
+  it("replays a synchronous generator without scheduling reserve twice", async () => {
+    let issuedId: string | undefined;
+    const reserve = (ctx: ActivityContext) => {
+      issuedId = `R-${ctx.orchestrationId}`;
+      return issuedId;
+    };
+
+    function* syncOrder(ctx: OrchestrationContext): Generator<Task<string>, string, string> {
+      const reservationId = yield ctx.callActivity(reserve);
+      return `reserved:${reservationId}`;
+    }
+
+    taskHubWorker.addActivity(reserve);
+    taskHubWorker.addOrchestrator(syncOrder);
+    await taskHubWorker.start();
+
+    const id = await taskHubClient.scheduleNewOrchestration(syncOrder);
+    const state = await taskHubClient.waitForOrchestrationCompletion(id, true, 30);
+    expect(state?.runtimeStatus).toBe(OrchestrationStatus.COMPLETED);
+    expect(issuedId).toBe(`R-${id}`);
+    expect(state?.serializedOutput).toBe(JSON.stringify(`reserved:${issuedId}`));
+
+    const history = await taskHubClient.getOrchestrationHistory(id);
+    const scheduled = history.filter((event) => event.type === HistoryEventType.TaskScheduled);
+    const completed = history.filter((event) => event.type === HistoryEventType.TaskCompleted);
+    expect(scheduled).toMatchObject([{ name: "reserve" }]);
+    expect(completed).toMatchObject([{ taskScheduledId: scheduled[0].eventId, result: JSON.stringify(issuedId) }]);
+  }, 31000);
+
   it("should retrieve history for an orchestration with a timer", async () => {
     const timerOrchestrator: TOrchestrator = async function* (ctx: OrchestrationContext): any {
       const fireAt = new Date(ctx.currentUtcDateTime.getTime() + 1000); // 1 second timer

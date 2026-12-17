@@ -98,7 +98,7 @@ describe("Functions gRPC support surface", () => {
     { kind: "orchestrator", phase: "upload" },
     { kind: "entity", phase: "upload" },
     { kind: "entity", phase: "maximum" },
-  ])("preserves the original $phase failure for a tokenless $kind host invocation", async ({ kind, phase }) => {
+  ])("handles a $phase failure for a tokenless $kind host invocation", async ({ kind, phase }) => {
     const failure = Object.assign(new Error("storage unavailable"), { statusCode: 503 });
     class Store extends PayloadStore {
       async upload(): Promise<string> {
@@ -131,8 +131,16 @@ describe("Functions gRPC support surface", () => {
       kind === "orchestrator"
         ? worker.processOrchestratorRequest(request.serializeBinary())
         : worker.processEntityBatchRequest(request.serializeBinary());
-    if (phase === "maximum") await expect(processing).rejects.toBeInstanceOf(PayloadStorageException);
-    else await expect(processing).rejects.toBe(failure);
+    if (phase === "maximum") {
+      const response = pb.EntityBatchResult.deserializeBinary(await processing);
+      expect(response.getEntitystate()?.getValue()).toBe("10");
+      expect(response.hasFailuredetails()).toBe(false);
+      const details = response.getResultsList()[0].getFailure()?.getFailuredetails();
+      expect(details?.getErrortype()).toBe(PayloadStorageException.name);
+      expect(details?.getIsnonretriable()).toBe(true);
+    } else {
+      await expect(processing).rejects.toBe(failure);
+    }
     expect(worker["_pendingWorkItems"].size).toBe(0);
   });
 });

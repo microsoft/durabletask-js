@@ -338,15 +338,14 @@ export type ClassicOrchestrator = (
  * orchestrators use `context.df.*` and are wrapped so the engine drives them while `context.df`
  * forwards to the core {@link OrchestrationContext}.
  *
- * Detection is by generator/async kind, mirroring the engine's own gate (it only drives values
- * exposing `Symbol.asyncIterator`), not by arity:
+ * The Functions provider selects the context by function kind, not by arity:
  * - `async function*` (core-native, e.g. `async function*(ctx) { yield ctx.callActivity(...) }`) is
  *   passed through — wrapping it would swap in a classic `{ df, log }` context and silently break it.
  * - `async function` (core-native non-generator, e.g. `async (ctx, input) => ...`) is passed through;
  *   the engine awaits it. A classic v3 orchestrator is never a plain async function (it must be a
  *   generator to `yield` durable tasks), so `async` unambiguously means core-native.
- * - `function*` (classic v3 sync generator) is wrapped; the engine cannot drive a sync generator, so
- *   the wrapper delegates to it via `yield*`.
+ * - `function*` is reserved for classic v3 handlers and wrapped to supply `context.df.*`, even
+ *   though the core SDK can drive synchronous generators directly.
  * - A plain SYNC (non-generator) function is CORE-NATIVE regardless of arity and passes through
  *   unchanged, receiving the core {@link OrchestrationContext}. This fixes #321 (a native
  *   `(ctx) => ctx.instanceId` previously mis-routed by arity to the classic context). BREAKING: a
@@ -357,10 +356,7 @@ export type ClassicOrchestrator = (
 export function wrapOrchestrator(handler: TOrchestrator | ClassicOrchestrator): TOrchestrator {
   if (typeof handler === "function" && isClassicOrchestrator(handler)) {
     const classic = handler as ClassicOrchestrator;
-    // The core engine only drives orchestrators whose invocation returns an ASYNC generator
-    // (it gates on Symbol.asyncIterator). Classic v3 orchestrators are SYNC generators, so the
-    // wrapper must itself be an async generator that delegates to the classic one via `yield*`;
-    // that forwards each core Task to the engine and pipes sent results back into the classic body.
+    // Delegate via `yield*` to forward tasks, results, and failures between the engine and the classic handler.
     const wrapped = async function* (
       ctx: OrchestrationContext,
       input: unknown,
@@ -405,7 +401,7 @@ function isClassicOrchestrator(handler: TOrchestrator | ClassicOrchestrator): bo
     return false;
   }
   if (kind === "GeneratorFunction") {
-    return true; // classic v3: a sync generator the engine can't drive on its own.
+    return true;
   }
   // Plain SYNC (non-generator) function is CORE-NATIVE regardless of arity: it passes through
   // unchanged and receives the core OrchestrationContext. Only a sync generator (`function*`) is

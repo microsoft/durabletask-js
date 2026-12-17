@@ -486,24 +486,19 @@ describe("transparent payload transport over gRPC", () => {
     },
   );
 
-  it.each<{ kind: WorkKind; maximum?: number }>([
-    { kind: "activity" },
-    { kind: "orchestrator" },
-    { kind: "entity-v1" },
-    { kind: "entity-v2" },
-    { kind: "entity-v1", maximum: 64 },
-    { kind: "entity-v2", maximum: 64 },
-  ])("abandons $kind when output externalization fails (maximum=$maximum)", async ({ kind, maximum }) => {
-    const invoked = registerPayloadWorker("x".repeat(128), maximum);
-    const upload = jest.spyOn(store, "upload");
-    if (!maximum) upload.mockRejectedValueOnce(Object.assign(new Error("upload unavailable"), { statusCode: 503 }));
+  const outputKinds = ["activity", "orchestrator", "entity-v1", "entity-v2"] as const;
+  it.each(outputKinds)("abandons %s when output upload fails transiently", async (kind) => {
+    const invoked = registerPayloadWorker("x".repeat(128));
+    const upload = jest
+      .spyOn(store, "upload")
+      .mockRejectedValueOnce(Object.assign(new Error("upload unavailable"), { statusCode: 503 }));
     await worker.start();
     await waitFor(() => !!subscription);
     const stream = worker["_responseStream"];
     subscription!.write(workItem(kind, '"inline"', "output-failure"));
     await waitFor(() => errors.mock.calls.length > 0 && worker["_pendingWorkItems"].size === 0);
     expect(invoked).toHaveBeenCalledTimes(1);
-    expect(upload).toHaveBeenCalledTimes(maximum ? 0 : 1);
+    expect(upload).toHaveBeenCalledTimes(1);
     expect(completeCount()).toBe(0);
     expect(abandonments).toEqual([
       {
@@ -515,23 +510,25 @@ describe("transparent payload transport over gRPC", () => {
     expect(worker["_responseStream"]).toBe(stream);
   });
 
-  it.each<WorkKind>(["activity", "orchestrator"])(
-    "preserves permanent %s output failure conversion without abandoning",
-    async (kind) => {
-      registerPayloadWorker("x".repeat(128), 64);
-      await worker.start();
-      await waitFor(() => !!subscription);
-      subscription!.write(workItem(kind, '"inline"', "permanent"));
-      await waitFor(() => completeCount() === 1 && worker["_pendingWorkItems"].size === 0);
-      const failure =
-        kind === "activity"
-          ? activityResponses[0].getFailuredetails()
-          : orchestrationResponses[0].getActionsList()[0].getCompleteorchestration()?.getFailuredetails();
-      expect(failure?.getErrortype()).toBe("PayloadStorageException");
-      expect(failure?.getIsnonretriable()).toBe(true);
-      expect(abandonments).toEqual([]);
-    },
-  );
+  it.each(outputKinds)("completes permanent %s output failures without abandoning", async (kind) => {
+    const invoked = registerPayloadWorker("x".repeat(128), 64);
+    const upload = jest.spyOn(store, "upload");
+    await worker.start();
+    await waitFor(() => !!subscription);
+    subscription!.write(workItem(kind, '"inline"', "permanent"));
+    await waitFor(() => completeCount() === 1 && worker["_pendingWorkItems"].size === 0);
+    expect(invoked).toHaveBeenCalledTimes(1);
+    expect(upload).not.toHaveBeenCalled();
+    const failure =
+      kind === "activity"
+        ? activityResponses[0].getFailuredetails()
+        : kind === "orchestrator"
+          ? orchestrationResponses[0].getActionsList()[0].getCompleteorchestration()?.getFailuredetails()
+          : entityResponses[0].getResultsList()[0].getFailure()?.getFailuredetails();
+    expect(failure?.getErrortype()).toBe("PayloadStorageException");
+    expect(failure?.getIsnonretriable()).toBe(true);
+    expect(abandonments).toEqual([]);
+  });
 
   it("retries a transient completion RPC with the same externalized response and only one upload", async () => {
     const invoked = registerPayloadWorker("output");

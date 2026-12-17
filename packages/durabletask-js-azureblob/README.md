@@ -198,10 +198,10 @@ reporting missing/deleted data. It does not add attempts or fabricate an HTTP st
 An actual primary 404 still confirms absence, including after the SDK stops using a lagging
 secondary. No provider retry loop multiplies the SDK budget.
 
-Missing blobs and store/size
-failures surface as `PayloadStorageException`. Permanent activity/orchestrator response
-upload failures become non-retriable task/orchestration failures; transient failures remain
-retryable. Entity upload failures and download failures propagate rather than fabricating success.
+Missing blobs and size-limit failures surface as `PayloadStorageException`. Permanent output
+failures become non-retriable activity or orchestration failures. For entities, the worker
+restores the original state or blob token, discards outgoing actions, and replaces successes
+with non-retriable operation failures. Download failures and transient upload errors remain retryable.
 
 Externalization and backend submission are not a transaction. Later I/O failures, cancellation,
 or uncertain submission can still leave unreferenced blobs; uploads are not automatically rolled

@@ -316,13 +316,15 @@ export class OrchestrationExecutor {
     const inputField = executionStartedEvent?.getInput();
     const input = isEmpty(inputField) ? undefined : parseJsonField(inputField);
 
-    // This does not execute the generator, it creates it
-    // since we create an async iterator, we await the creation (so we can use await in the generator itself beside yield)
     const result = await fn(ctx, input);
 
-    const isAsyncGenerator = typeof result?.[Symbol.asyncIterator] === "function";
-    if (isAsyncGenerator) {
-      // Start the orchestrator's generator function
+    // Strings and arrays are iterable outputs, but only generators can receive task results and failures.
+    const isGenerator =
+      typeof result?.[Symbol.asyncIterator] === "function" ||
+      (typeof result?.[Symbol.iterator] === "function" &&
+        typeof result.next === "function" &&
+        typeof result.throw === "function");
+    if (isGenerator) {
       await ctx.run(result);
     } else {
       const resultType = Object.prototype.toString.call(result);
@@ -370,6 +372,11 @@ export class OrchestrationExecutor {
       if (!ctx._isReplaying) {
         WorkerLogs.orchestrationUnexpectedEvent(this._logger, ctx._instanceId, "timerFired", timerId);
       }
+      return;
+    }
+
+    // Timer segments and retries can schedule work without going through resume()'s completion check.
+    if (ctx._isComplete) {
       return;
     }
 
@@ -490,19 +497,12 @@ export class OrchestrationExecutor {
       WorkerLogs.orchestrationEventRaised(this._logger, ctx._instanceId, eventName!);
     }
 
-    let taskList;
-
-    if (eventName) {
-      taskList = ctx._pendingEvents[eventName];
-    }
-
-    let decodedResult;
+    const taskList = eventName ? ctx._pendingEvents[eventName] : undefined;
+    const decodedResult = parseJsonField(event.getEventraised()?.getInput());
 
     // After continue-as-new, old listeners must not consume events for the next execution.
     if (taskList && !ctx._isComplete) {
       const eventTask = taskList.shift();
-
-      decodedResult = parseJsonField(event.getEventraised()?.getInput());
 
       if (eventTask) {
         eventTask.complete(decodedResult);
@@ -514,21 +514,9 @@ export class OrchestrationExecutor {
 
       await ctx.resume();
     } else {
-      // Buffer the event
-      let eventList: any[] | undefined = [];
-
       if (eventName) {
-        eventList = ctx._receivedEvents[eventName];
-
-        if (!eventList?.length) {
-          eventList = [];
-          ctx._receivedEvents[eventName] = eventList;
-        }
+        ctx.bufferExternalEvent(eventName, decodedResult);
       }
-
-      decodedResult = parseJsonField(event.getEventraised()?.getInput());
-
-      eventList?.push(decodedResult);
 
       if (!ctx._isReplaying) {
         WorkerLogs.orchestrationEventBuffered(this._logger, ctx._instanceId, eventName!);

@@ -405,6 +405,82 @@ describe("segmented timer lifecycle", () => {
   });
 });
 
+describe("timer callbacks at orchestration completion", () => {
+  it.each(["activity", "sub-orchestration"])("only retries %s work if the timer fires before done", async (kind) => {
+    const isActivity = kind === "activity";
+    const worker = workerFor(async function* (ctx) {
+      const retry = new RetryPolicy({
+        maxNumberOfAttempts: 2,
+        firstRetryIntervalInMilliseconds: DAY,
+        maxRetryIntervalInMilliseconds: -1,
+      });
+      const work = isActivity
+        ? ctx.callActivity("work", undefined, { retry })
+        : ctx.callSubOrchestrator("work", undefined, { retry, instanceId: "child" });
+      yield whenAny([ctx.waitForExternalEvent("done"), work]);
+      return "done";
+    });
+    const history = [
+      ...startEvents(),
+      isActivity ? ph.newTaskScheduledEvent(1, "work") : ph.newSubOrchestrationCreatedEvent(1, "work", "child"),
+      isActivity
+        ? ph.newTaskFailedEvent(1, new Error("retry"))
+        : ph.newSubOrchestrationFailedEvent(1, new Error("retry")),
+      ph.newTimerCreatedEvent(2, atDay(1)),
+    ];
+    const fired = ph.newTimerFiredEvent(2, atDay(1));
+    const done = ph.newEventRaisedEvent("done");
+
+    const active = await replay(worker, history, [fired]);
+    expect(active).toHaveLength(1);
+    const action = isActivity ? active[0].getScheduletask() : active[0].getCreatesuborchestration();
+    expect(action?.getName()).toBe("work");
+
+    const [scheduled, ...completion] = await replay(worker, history, [fired, done]);
+    expect(scheduled.toObject()).toEqual(active[0].toObject());
+    expectCompleted(completion, "done");
+    expectCompleted(await replay(worker, history, [done, fired]), "done");
+  });
+
+  it("stops segmenting a retry delay after termination", async () => {
+    const worker = workerFor(async function* (ctx) {
+      yield ctx.callActivity("work", undefined, { retry: () => 4 * DAY });
+    });
+    const history = [
+      ...startEvents(),
+      ph.newTaskScheduledEvent(1, "work"),
+      ph.newTaskFailedEvent(1, new Error("retry")),
+      ph.newTimerCreatedEvent(2, atDay(3)),
+    ];
+    const fired = ph.newTimerFiredEvent(2, atDay(3));
+    expectTimer(await replay(worker, history, [fired]), 3, atDay(4));
+
+    const actions = await replay(worker, history, [ph.newTerminatedEvent('"stopped"'), fired]);
+    expect(actions).toHaveLength(1);
+    const completed = actions[0].getCompleteorchestration()!;
+    expect(completed.getOrchestrationstatus()).toBe(pb.OrchestrationStatus.ORCHESTRATION_STATUS_TERMINATED);
+    expect(completed.getResult()?.getValue()).toBe('"stopped"');
+  });
+
+  it("skips the next timer segment after a replayed continueAsNew but keeps later events", async () => {
+    const worker = workerFor(async function* (ctx) {
+      yield whenAny([ctx.waitForExternalEvent("done"), ctx.createTimer(atDay(10))]);
+      ctx.continueAsNew("next", true);
+    });
+    const history = [...startEvents(), ph.newTimerCreatedEvent(1, atDay(3)), ph.newEventRaisedEvent("done")];
+    const actions = await replay(worker, history, [
+      ph.newTimerFiredEvent(1, atDay(3)),
+      ph.newEventRaisedEvent("carry", '"saved"'),
+    ]);
+
+    expect(actions).toHaveLength(1);
+    const completed = actions[0].getCompleteorchestration()!;
+    expect(completed.getOrchestrationstatus()).toBe(pb.OrchestrationStatus.ORCHESTRATION_STATUS_CONTINUED_AS_NEW);
+    expect(completed.getResult()?.getValue()).toBe('"next"');
+    expect(completed.getCarryovereventsList().map((event) => event.getEventraised()?.getName())).toEqual(["carry"]);
+  });
+});
+
 describe("long retry history replay", () => {
   it.each(["policy", "handler"])("does not retry early or resurrect old segments with %s retries", async (kind) => {
     const retry =

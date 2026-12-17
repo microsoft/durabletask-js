@@ -174,7 +174,7 @@ export abstract class OrchestrationContext {
   ): Task<TOutput>;
 
   /**
-   * Wait for an event to be raised with the name "name"
+   * Wait for the earliest unconsumed event matching the given name, ignoring case.
    *
    * @param name The name of the event to wait for
    * @returns {Task} A Durable Task that completes when the event is received
@@ -184,9 +184,10 @@ export abstract class OrchestrationContext {
   /**
    * Continue the orchestration execution as a new instance
    *
-   * With saveEvents=true, unprocessed external events later in the same work item
-   * are carried over even if the previous execution registered a listener.
-   * Events consumed before this call are not carried over.
+   * With saveEvents=true, unconsumed external events carry over in the order the worker
+   * received them across all event names. This includes events later in the same work
+   * item, even if the previous execution registered a listener. Events consumed before
+   * this call are not carried over.
    *
    * @param newInput {any} The new input to use for the new orchestration instance.
    * @param saveEvents {boolean} A flag indicating whether to add any unprocessed external events in the new orchestration history.
