@@ -9,6 +9,7 @@
  *
  * Event ID ranges:
  * - 40–46: Client operations (from .NET)
+ * - 80–82: Client channel recovery (from .NET)
  * - 100–199: JS-specific client operations
  */
 
@@ -19,6 +20,30 @@ import { emitLog } from "../utils/emit-log";
 
 /** Category for client-related logs. */
 const CATEGORY_CLIENT = "Microsoft.DurableTask.Client";
+
+export function recreatingChannel(logger: Logger, failureCount: number): void {
+  emitLog(logger, "warn", {
+    eventId: 80,
+    category: CATEGORY_CLIENT,
+    properties: { failureCount },
+  }, `Recreating gRPC channel to backend after ${failureCount} consecutive transport failures.`);
+}
+
+export function channelRecreated(logger: Logger, endpoint: string): void {
+  emitLog(logger, "info", {
+    eventId: 81,
+    category: CATEGORY_CLIENT,
+    properties: { endpoint },
+  }, `gRPC channel to backend has been recreated. New target: ${endpoint}.`);
+}
+
+export function channelRecreateFailed(logger: Logger, error: unknown): void {
+  emitLog(logger, "warn", {
+    eventId: 82,
+    category: CATEGORY_CLIENT,
+    properties: { error },
+  }, `gRPC channel recreation failed: ${error}`);
+}
 
 // ── Event IDs (matching .NET) ────────────────────────────────────────────────
 

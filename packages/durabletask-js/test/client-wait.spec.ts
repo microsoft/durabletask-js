@@ -151,7 +151,7 @@ describe("payload-enabled unary completion pipeline", () => {
       await jest.advanceTimersByTimeAsync(10000);
       await stopping;
 
-      expect(await rejected).toBe(client["_payloadCancellation"].signal.reason);
+      expect(await rejected).toBe(client["_shutdown"].signal.reason);
       expect(metadataGenerator).toHaveBeenCalledTimes(1);
       expect(rpc).toHaveBeenCalledTimes(stage === "metadata" ? 0 : 1);
       expect(cancel).toHaveBeenCalledTimes(stage === "rpc" ? 1 : 0);

@@ -63,6 +63,14 @@ import {
 // Re-export MetadataGenerator for backward compatibility
 export { MetadataGenerator } from "../utils/grpc-helper.util";
 
+const CHANNEL_RECREATE_FAILURE_THRESHOLD = 5;
+const CHANNEL_RECREATE_INTERVAL_MS = 30_000;
+const CHANNEL_CLOSE_GRACE_PERIOD_MS = 30_000;
+const WAIT_RPC_PATHS = new Set<string>([
+  stubs.TaskHubSidecarServiceService.waitForInstanceStart.path,
+  stubs.TaskHubSidecarServiceService.waitForInstanceCompletion.path,
+]);
+
 /**
  * Options for creating a TaskHubGrpcClient.
  */
@@ -81,6 +89,10 @@ export interface TaskHubGrpcClientOptions {
   metadataGenerator?: MetadataGenerator;
   /** Optional logger instance. Defaults to ConsoleLogger. */
   logger?: Logger;
+  /** Consecutive unary transport failures before recreating an SDK-owned channel. Defaults to 5; non-positive disables recovery. */
+  channelRecreateFailureThreshold?: number;
+  /** Minimum time between channel recreation attempts, in milliseconds. Defaults to 30,000. */
+  minChannelRecreateIntervalMs?: number;
   /**
    * The default version to use when starting new orchestrations without an explicit version.
    * If specified, this will be used as the version for orchestrations that don't provide
@@ -91,11 +103,18 @@ export interface TaskHubGrpcClientOptions {
 
 export class TaskHubGrpcClient {
   private _stub: stubs.TaskHubSidecarServiceClient;
+  private readonly _createStub: (recreate?: boolean) => stubs.TaskHubSidecarServiceClient;
+  private readonly _channelRecreateFailureThreshold: number;
+  private readonly _minChannelRecreateIntervalMs: number;
+  private _consecutiveChannelFailures = 0;
+  private _lastChannelRecreate = -Infinity;
+  private _channelRecreateAttempt?: NodeJS.Immediate;
+  private readonly _deferredStubCloseTimers = new Map<stubs.TaskHubSidecarServiceClient, NodeJS.Timeout>();
   private _metadataGenerator?: MetadataGenerator;
   private _logger: Logger;
   private _defaultVersion?: string;
   private readonly _payloads?: PayloadProcessor;
-  private readonly _payloadCancellation = new AbortController();
+  private readonly _shutdown = new AbortController();
 
   /**
    * Creates a new TaskHubGrpcClient instance.
@@ -139,6 +158,8 @@ export class TaskHubGrpcClient {
     let resolvedMetadataGenerator: MetadataGenerator | undefined;
     let resolvedLogger: Logger | undefined;
     let resolvedDefaultVersion: string | undefined;
+    let channelRecreateFailureThreshold = CHANNEL_RECREATE_FAILURE_THRESHOLD;
+    let minChannelRecreateIntervalMs = CHANNEL_RECREATE_INTERVAL_MS;
 
     if (typeof hostAddressOrOptions === "object" && hostAddressOrOptions !== null) {
       // Options object constructor
@@ -149,6 +170,9 @@ export class TaskHubGrpcClient {
       resolvedMetadataGenerator = hostAddressOrOptions.metadataGenerator;
       resolvedLogger = hostAddressOrOptions.logger;
       resolvedDefaultVersion = hostAddressOrOptions.defaultVersion;
+      channelRecreateFailureThreshold =
+        hostAddressOrOptions.channelRecreateFailureThreshold ?? channelRecreateFailureThreshold;
+      minChannelRecreateIntervalMs = hostAddressOrOptions.minChannelRecreateIntervalMs ?? minChannelRecreateIntervalMs;
       if (hostAddressOrOptions.payloads) this._payloads = new PayloadProcessor(hostAddressOrOptions.payloads);
     } else {
       // Deprecated positional parameters constructor
@@ -167,19 +191,112 @@ export class TaskHubGrpcClient {
       resolvedHostAddress ?? "localhost:4001",
       resolvedCredentials?._isSecure() ?? !!resolvedUseTLS,
     );
-    this._stub = new GrpcClient(resolvedHostAddress, channelOptions, resolvedUseTLS, resolvedCredentials).stub;
+    if (!Number.isSafeInteger(channelRecreateFailureThreshold)) {
+      throw new RangeError("channelRecreateFailureThreshold must be a safe integer");
+    }
+    if (!Number.isSafeInteger(minChannelRecreateIntervalMs) || minChannelRecreateIntervalMs < 0) {
+      throw new RangeError("minChannelRecreateIntervalMs must be a non-negative safe integer");
+    }
+    this._channelRecreateFailureThreshold = channelRecreateFailureThreshold;
+    this._minChannelRecreateIntervalMs = minChannelRecreateIntervalMs;
     this._metadataGenerator = resolvedMetadataGenerator;
     this._logger = resolvedLogger ?? new ConsoleLogger();
     this._defaultVersion = resolvedDefaultVersion;
+    this._createStub = (recreate = false) => {
+      let stubOptions = channelOptions;
+      if (
+        this._channelRecreateFailureThreshold > 0 &&
+        !channelOptions?.channelOverride &&
+        !channelOptions?.channelFactoryOverride &&
+        !channelOptions?.callInvocationTransformer
+      ) {
+        const observe: grpc.Interceptor = (options, nextCall) => {
+          const call = nextCall(options);
+          const method = options.method_definition;
+          if (method.requestStream || method.responseStream) return new grpc.InterceptingCall(call);
+          return new grpc.InterceptingCall(call, {
+            start: (metadata, _listener, next) => {
+              next(metadata, {
+                onReceiveStatus: (status, forward) => {
+                  if (stub === this._stub) this._observeUnaryStatus(status.code, method.path);
+                  forward(status);
+                },
+              });
+            },
+          });
+        };
+        stubOptions = channelOptions?.interceptor_providers?.length
+          ? { ...channelOptions, interceptor_providers: [() => observe, ...channelOptions.interceptor_providers] }
+          : { ...channelOptions, interceptors: [observe, ...(channelOptions?.interceptors ?? [])] };
+        // A fresh grpc-js channel can otherwise reuse the same HTTP/2 subchannel.
+        if (recreate) stubOptions["grpc.use_local_subchannel_pool"] = 1;
+      }
+      const stub = new GrpcClient(resolvedHostAddress, stubOptions, resolvedUseTLS, resolvedCredentials).stub;
+      return stub;
+    };
+    this._stub = this._createStub();
   }
 
   async stop(): Promise<void> {
-    this._payloadCancellation.abort();
+    this._shutdown.abort();
+    if (this._channelRecreateAttempt) clearImmediate(this._channelRecreateAttempt);
+    for (const [stub, timer] of this._deferredStubCloseTimers) {
+      clearTimeout(timer);
+      stub.close();
+    }
+    this._deferredStubCloseTimers.clear();
     await this._stub.close();
 
     // Brief pause to allow gRPC cleanup - this is a known issue with grpc-node
     // https://github.com/grpc/grpc-node/issues/1563#issuecomment-829483711
     await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+
+  private _observeUnaryStatus(code: grpc.status, path: string): void {
+    if (this._shutdown.signal.aborted) return;
+    if (code !== grpc.status.UNAVAILABLE && (code !== grpc.status.DEADLINE_EXCEEDED || WAIT_RPC_PATHS.has(path))) {
+      this._consecutiveChannelFailures = 0;
+      return;
+    }
+    const failures = ++this._consecutiveChannelFailures;
+    if (
+      failures < this._channelRecreateFailureThreshold ||
+      this._channelRecreateAttempt ||
+      performance.now() - this._lastChannelRecreate < this._minChannelRecreateIntervalMs
+    ) {
+      return;
+    }
+
+    this._channelRecreateAttempt = setImmediate(() => this._recreateChannel(failures));
+  }
+
+  private _recreateChannel(failures: number): void {
+    try {
+      ClientLogs.recreatingChannel(this._logger, failures);
+      if (this._shutdown.signal.aborted) return;
+
+      // grpc-js constructs the channel synchronously and connects lazily on the next RPC.
+      const replacement = this._createStub(true);
+      if (this._shutdown.signal.aborted) {
+        replacement.close();
+        return;
+      }
+      const previous = this._stub;
+      this._stub = replacement;
+      this._consecutiveChannelFailures = 0;
+      const timer = setTimeout(() => {
+        this._deferredStubCloseTimers.delete(previous);
+        previous.close();
+      }, CHANNEL_CLOSE_GRACE_PERIOD_MS);
+      timer.unref();
+      this._deferredStubCloseTimers.set(previous, timer);
+      ClientLogs.channelRecreated(this._logger, replacement.getChannel().getTarget());
+    } catch (error) {
+      ClientLogs.channelRecreateFailed(this._logger, error);
+    } finally {
+      this._lastChannelRecreate = performance.now();
+      this._channelRecreateAttempt = undefined;
+    }
   }
 
   // The RPC-only handler may throw a mapped error, return true to retry the RPC,
@@ -193,8 +310,8 @@ export class TaskHubGrpcClient {
   ): Promise<TRes> {
     const effectiveSignal = this._payloads
       ? signal
-        ? AbortSignal.any([signal, this._payloadCancellation.signal])
-        : this._payloadCancellation.signal
+        ? AbortSignal.any([signal, this._shutdown.signal])
+        : this._shutdown.signal
       : signal;
     effectiveSignal?.throwIfAborted();
     if (this._payloads) await this._payloads.externalize(request, effectiveSignal);
@@ -228,8 +345,8 @@ export class TaskHubGrpcClient {
   async setLargePayloadAutoPurge(enabled: boolean, batchSize = 500, signal?: AbortSignal): Promise<void> {
     if (enabled) validatePurgeBatchSize(batchSize);
     const cancellation = signal
-      ? AbortSignal.any([signal, this._payloadCancellation.signal])
-      : this._payloadCancellation.signal;
+      ? AbortSignal.any([signal, this._shutdown.signal])
+      : this._shutdown.signal;
     await callPayloadPurge(
       this._stub,
       LargePayloadPurgeService.setLargePayloadAutoPurge,
@@ -1188,7 +1305,7 @@ export class TaskHubGrpcClient {
 
     if (this._payloads) {
       try {
-        const events = await readPayloadHistory(stream, this._payloads, this._payloadCancellation.signal);
+        const events = await readPayloadHistory(stream, this._payloads, this._shutdown.signal);
         return events.map(convertProtoHistoryEvent).filter((event): event is HistoryEvent => event !== undefined);
       } catch (error) {
         if (error instanceof PayloadHydrationError) throw error.cause;
