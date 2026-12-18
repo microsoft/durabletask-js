@@ -13,7 +13,7 @@ export interface ExportFilter {
   readonly completedTimeFrom: Date;
 
   /**
-   * The inclusive upper bound for batch export. Continuous export sets a bound per window.
+   * Batch cutoff (exclusive on Azure Durable Task Scheduler). Continuous export sets a cutoff per window.
    */
   readonly completedTimeTo?: Date;
 

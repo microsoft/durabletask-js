@@ -167,7 +167,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
       if (batchResult.allSucceeded) {
         let nextCheckpoint = pageResult.nextCheckpoint;
         if (completionWindow) {
-          // Both bounds are inclusive. Share the boundary rather than skip completions at that instant.
+          // Reuse the exact cutoff: DTS excludes it from this window and includes it in the next.
           nextCheckpoint = hasMorePages
             ? { ...completionWindow, lastInstanceKey: nextKey }
             : { completedTimeFrom: completionWindow.completedTimeTo };

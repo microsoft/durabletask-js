@@ -16,8 +16,8 @@ export interface ExportCheckpoint {
   readonly completedTimeFrom?: Date;
 
   /**
-   * Fixed inclusive upper bound while paging a continuous export window.
-   * Omitted once the window is complete.
+   * Fixed cutoff while paging a continuous export window. Once the window is
+   * complete, this value becomes the next completedTimeFrom without adjustment.
    */
   readonly completedTimeTo?: Date;
 }

@@ -13,10 +13,21 @@ A continuous job checkpoints the bounds and cursor together. After the last page
 clears the cursor, saves the upper bound as the next start time, and waits one minute before listing again. Resetting
 the cursor lets the next window find earlier-created instances that finished later.
 
-Both bounds are inclusive. For example, adjacent windows `[10:00, 11:00]` and `[11:00, 11:01]` can both export an
-instance completed at `11:00`. Progress counts export operations, not distinct instances. The upper bound is not a
-service snapshot: delayed visibility or clock skew can still cause missed completions. Reconcile exports before
-purging source histories.
+The SDK uses the previous cutoff unchanged as the next lower bound. Azure Durable Task Scheduler currently matches
+`completedTimeFrom <= completedTime < completedTimeTo`. For adjacent windows `[10:00, 11:00)` and `[11:00, 11:01)`,
+a completion at `11:00` belongs to the second window. A provider that includes the upper bound can return it twice.
+Progress counts export operations, not distinct instances.
 
-Existing runs keep their previous scheduling behavior until the next continue-as-new. A continuous job with only a
-legacy cursor then restarts from its configured `completedTimeFrom` once, which can repeat earlier exports.
+Continuous export is best effort. The orchestrator's cutoff is not a service snapshot. For example, an instance
+completed at `10:59:59` that becomes visible only after the `11:00` scan can be missed: the next window starts at
+`11:00`. Clock skew can cause the same gap. Retain source histories and reconcile exports before purging them.
+
+## Upgrading export workers
+
+Drain older export workers before starting the new version. Runs without `useCompletionTimeWindows` replay their
+original schedule until the next continue-as-new. New runs and continued generations set the flag. A continuous job
+with only a legacy cursor then restarts from its configured `completedTimeFrom` once, which can repeat earlier exports.
+
+Do not mix worker versions or roll back to older workers while marked histories can be dispatched to them. Older
+workers ignore the flag and can schedule a timer where the new version calls `commitCheckpoint`, causing replay to
+fail with `NonDeterminismError`.

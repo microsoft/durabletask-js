@@ -1,12 +1,27 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { OrchestrationStatus, Task, TaskHubGrpcClient } from "@microsoft/durabletask-js";
+import {
+  ActivityContext,
+  ListInstanceIdsOptions,
+  OrchestrationStatus,
+  Page,
+  Task,
+  TaskHubGrpcClient,
+} from "@microsoft/durabletask-js";
 import { RuntimeOrchestrationContext } from "../../durabletask-js/src/worker/runtime-orchestration-context";
+import { ExportRequest } from "../src/activities/export-instance-history-activity";
+import { createListTerminalInstancesActivity } from "../src/activities/list-terminal-instances-activity";
 import { ExportHistoryClient } from "../src/client/export-history-client";
 import { EXPORT_INSTANCE_HISTORY_ACTIVITY_NAME, LIST_TERMINAL_INSTANCES_ACTIVITY_NAME } from "../src/constants";
 import { ExportJobRunRequest } from "../src/entity/export-job";
-import { createExportFormat, ExportJobState, ExportJobStatus, ExportMode } from "../src/models";
+import {
+  CommitCheckpointRequest,
+  createExportFormat,
+  ExportJobState,
+  ExportJobStatus,
+  ExportMode,
+} from "../src/models";
 import { exportJobOrchestrator } from "../src/orchestrators/export-job-orchestrator";
 
 const from = new Date("2025-01-01T10:00:00.000Z");
@@ -64,6 +79,90 @@ async function start(state: ExportJobState = job, request: ExportJobRunRequest =
 }
 
 describe("export history pagination", () => {
+  it.each([
+    { timing: "in the next window", offset: 30_000 },
+    { timing: "at the shared cutoff and becomes visible one second later", offset: 0 },
+  ])("exports B then earlier-created A when A finishes $timing", async ({ offset }) => {
+    const state: ExportJobState = { ...job, config: { ...job.config, maxInstancesPerBatch: 1 } };
+    const { ctx, run } = await start(state);
+    const rows = [
+      { key: "01", id: "A", completed: new Date(pollTime.getTime() + offset) },
+      { key: "02", id: "B", completed: new Date(pollTime.getTime() - 10_000) },
+    ];
+    const queries: ListInstanceIdsOptions[] = [];
+    const backend: Pick<TaskHubGrpcClient, "listInstanceIds"> = {
+      async listInstanceIds(query = {}) {
+        queries.push(query);
+        // Creation order, one second of visibility lag, and a key even on the last nonempty page.
+        const visibleThrough = ctx.currentUtcDateTime.getTime() - 1_000;
+        const matches = rows
+          .filter(
+            ({ key, completed }) =>
+              key > (query.lastInstanceKey ?? "") &&
+              completed.getTime() <= visibleThrough &&
+              (!query.completedTimeFrom || completed >= query.completedTimeFrom) &&
+              (!query.completedTimeTo || completed < query.completedTimeTo),
+          )
+          .slice(0, query.pageSize);
+        return new Page(
+          matches.map((row) => row.id),
+          matches.at(-1)?.key,
+        );
+      },
+    };
+    const list = createListTerminalInstancesActivity(backend as TaskHubGrpcClient);
+    const exported: string[] = [];
+    const wakeups: Date[] = [];
+
+    // Drive at most one generation, feeding the job's actual checkpoint back on each get.
+    for (let page = 0; page < 5; page++) {
+      const action = ctx.getActions().at(-1)!;
+      const task = action.getScheduletask();
+      expect(task?.getName()).toBe(LIST_TERMINAL_INSTANCES_ACTIVITY_NAME);
+      const result = await list(
+        new ActivityContext(ctx.instanceId, action.getId()),
+        JSON.parse(task!.getInput()!.getValue()),
+      );
+      await run.next(result);
+      if (result.instanceIds.length) {
+        const upload = ctx.getActions().at(-1)!.getScheduletask();
+        expect(upload?.getName()).toBe(EXPORT_INSTANCE_HISTORY_ACTIVITY_NAME);
+        const { instanceId }: ExportRequest = JSON.parse(upload!.getInput()!.getValue());
+        exported.push(instanceId);
+        await run.next([{ instanceId, success: true }]);
+      }
+      const commit = ctx.getActions().at(-1)!.getSendentitymessage()?.getEntityoperationcalled();
+      if (commit?.getOperation() === "commitCheckpoint") {
+        const update: CommitCheckpointRequest = JSON.parse(commit.getInput()!.getValue());
+        state.checkpoint = update.checkpoint;
+        state.exportedInstances += update.exportedInstances;
+        state.scannedInstances += update.scannedInstances;
+        await run.next();
+      }
+
+      const fireAt = ctx.getActions().at(-1)!.getCreatetimer()?.getFireat()?.toDate();
+      if (fireAt) {
+        wakeups.push(fireAt);
+        if (wakeups.length === 2) break;
+        ctx._currentUtcDatetime = fireAt;
+        await run.next();
+      }
+      expect(ctx.getActions().at(-1)?.getSendentitymessage()?.getEntityoperationcalled()?.getOperation()).toBe("get");
+      await run.next(JSON.parse(JSON.stringify(state)));
+    }
+
+    const nextPoll = new Date(pollTime.getTime() + 60_000);
+    expect(exported).toEqual(["B", "A"]);
+    expect(state).toMatchObject({ scannedInstances: 2, exportedInstances: 2 });
+    expect(wakeups).toEqual([nextPoll, new Date(nextPoll.getTime() + 60_000)]);
+    expect(queries.map((q) => [q.completedTimeFrom, q.completedTimeTo, q.lastInstanceKey])).toEqual([
+      [from, pollTime, undefined],
+      [from, pollTime, "02"],
+      [pollTime, nextPoll, undefined],
+      [pollTime, nextPoll, "01"],
+    ]);
+  });
+
   it.each([undefined, ""])("advances and idles after a populated final page with key %p", async (key) => {
     const { ctx, run, entity, activity, timer, exportOne } = await start({
       ...job,
