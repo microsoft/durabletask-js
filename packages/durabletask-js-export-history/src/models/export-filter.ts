@@ -13,7 +13,7 @@ export interface ExportFilter {
   readonly completedTimeFrom: Date;
 
   /**
-   * The latest completed time to include (exclusive). If undefined, includes all future.
+   * Batch cutoff (exclusive on Azure Durable Task Scheduler). Continuous export sets a cutoff per window.
    */
   readonly completedTimeTo?: Date;
 

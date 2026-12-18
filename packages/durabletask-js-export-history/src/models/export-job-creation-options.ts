@@ -30,7 +30,7 @@ export interface ExportJobCreationOptions {
   readonly completedTimeFrom: Date;
 
   /**
-   * The latest completed time to include (exclusive).
+   * Batch cutoff (exclusive on Azure Durable Task Scheduler). Omit for continuous export.
    */
   readonly completedTimeTo?: Date;
 
