@@ -137,9 +137,13 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
       const instancesToExport = pageResult.instanceIds;
       const scannedCount = instancesToExport.length;
       const nextKey = pageResult.nextCheckpoint?.lastInstanceKey;
-      // Legacy histories followed "" on populated pages and stopped paging on every empty page.
+      if (input.useCompletionTimeWindows && scannedCount > 0 && nextKey && nextKey === listRequest.lastInstanceKey) {
+        throw new Error("Export pagination stalled: the continuation key did not advance.");
+      }
+
+      // Legacy histories followed even empty or repeated keys on populated pages.
       const hasMorePages = input.useCompletionTimeWindows
-        ? !!nextKey && (scannedCount > 0 || nextKey !== listRequest.lastInstanceKey)
+        ? !!nextKey && nextKey !== listRequest.lastInstanceKey
         : scannedCount > 0 && nextKey != null;
 
       if (scannedCount === 0 && !hasMorePages) {

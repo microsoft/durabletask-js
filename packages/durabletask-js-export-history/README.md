@@ -9,6 +9,9 @@
 - **Continuous** starts at `completedTimeFrom` and fixes the upper bound to the orchestrator's current UTC time.
   Each page uses the same bounds and status filter. An empty page with an advancing key still leads to the next page.
 
+In either mode, an empty page that repeats the requested key ends the scan. If a page contains instances and
+returns the same nonempty key, the job fails before exporting that page and retains its last checkpoint and counts.
+
 A continuous job checkpoints the bounds and cursor together. After the last page, even one containing results, it
 clears the cursor, saves the upper bound as the next start time, and waits one minute before listing again. Resetting
 the cursor lets the next window find earlier-created instances that finished later.

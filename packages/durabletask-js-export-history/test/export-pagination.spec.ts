@@ -7,14 +7,17 @@ import {
   OrchestrationStatus,
   Page,
   Task,
+  TaskEntityShim,
   TaskHubGrpcClient,
 } from "@microsoft/durabletask-js";
+import { EntityBatchRequest, OperationRequest } from "../../durabletask-js/src/proto/orchestrator_service_pb";
+import { getStringValue } from "../../durabletask-js/src/utils/pb-helper.util";
 import { RuntimeOrchestrationContext } from "../../durabletask-js/src/worker/runtime-orchestration-context";
 import { ExportRequest } from "../src/activities/export-instance-history-activity";
 import { createListTerminalInstancesActivity } from "../src/activities/list-terminal-instances-activity";
 import { ExportHistoryClient } from "../src/client/export-history-client";
 import { EXPORT_INSTANCE_HISTORY_ACTIVITY_NAME, LIST_TERMINAL_INSTANCES_ACTIVITY_NAME } from "../src/constants";
-import { ExportJobRunRequest } from "../src/entity/export-job";
+import { ExportJob, ExportJobRunRequest } from "../src/entity/export-job";
 import {
   CommitCheckpointRequest,
   createExportFormat,
@@ -200,8 +203,48 @@ describe("export history pagination", () => {
     });
   });
 
+  it.each([job, batch])(
+    "fails $config.mode before exporting a populated page that repeats the requested key",
+    async (state) => {
+      const lastInstanceKey = "opaque-cursor";
+      const checkpoint =
+        state.config.mode === ExportMode.Continuous
+          ? { completedTimeFrom: from, completedTimeTo: pollTime, lastInstanceKey }
+          : { lastInstanceKey };
+      const progress = { scannedInstances: 14, exportedInstances: 12, checkpoint };
+      const saved = { ...state, ...progress };
+      const { run, entity, activity, timer } = await start(saved, input, later);
+      expect(activity.mock.calls[0][1]).toMatchObject({ lastInstanceKey });
+
+      await run.next({ instanceIds: ["duplicate"], nextCheckpoint: { lastInstanceKey } });
+      expect(activity.mock.calls.map(([name]) => name)).toEqual([LIST_TERMINAL_INSTANCES_ACTIVITY_NAME]);
+      expect(entity.mock.calls.map(([, name]) => name)).toEqual(["get", "get", "markAsFailed"]);
+      expect(timer).not.toHaveBeenCalled();
+
+      const [id, operation, error] = entity.mock.lastCall!;
+      const request = new EntityBatchRequest()
+        .setInstanceid(id.toString())
+        .setEntitystate(getStringValue(JSON.stringify(saved)))
+        .setOperationsList([
+          new OperationRequest().setOperation(operation).setInput(getStringValue(JSON.stringify(error))),
+        ]);
+      const result = await new TaskEntityShim(new ExportJob(), id).executeAsync(request);
+      const message = "Export pagination stalled: the continuation key did not advance.";
+      expect(JSON.parse(result.getEntitystate()!.getValue())).toMatchObject({
+        ...JSON.parse(JSON.stringify(progress)),
+        status: ExportJobStatus.Failed,
+        lastError: message,
+      });
+      await expect(run.next()).rejects.toThrow(message);
+    },
+  );
+
   it.each([0, 1])("resumes the same window across continue-as-new after a page of %i", async (count) => {
-    const { run, entity, timer, continueAsNew, exportOne } = await start(job, { ...input, processedCycles: 4 });
+    // A discarded legacy key can legitimately reappear on the first page of a fresh window.
+    const { run, entity, timer, continueAsNew, exportOne } = await start(
+      { ...job, checkpoint: { lastInstanceKey: "next" } },
+      { ...input, processedCycles: 4 },
+    );
     if (count === 0) {
       await run.next({ instanceIds: [], nextCheckpoint: { lastInstanceKey: "next" } });
     } else {
@@ -291,7 +334,12 @@ describe("export history pagination", () => {
     expect(timer).not.toHaveBeenCalled();
   });
 
-  it.each([job, batch])("preserves legacy $config.mode actions until continue-as-new", async (state) => {
+  it.each([
+    { state: job, key: "" },
+    { state: job, key: "old" },
+    { state: batch, key: "" },
+    { state: batch, key: "old" },
+  ])("preserves legacy $state.config.mode actions for key '$key' until continue-as-new", async ({ state, key }) => {
     const legacy = { jobEntityId: input.jobEntityId, processedCycles: 4 };
     const { run, activity, timer, continueAsNew, exportOne } = await start(
       { ...state, checkpoint: { lastInstanceKey: "old" } },
@@ -303,7 +351,7 @@ describe("export history pagination", () => {
       lastInstanceKey: "old",
       maxInstancesPerBatch: 7,
     });
-    await exportOne("");
+    await exportOne(key);
     expect((await run.next()).done).toBe(true);
     expect(timer).not.toHaveBeenCalled();
     expect(continueAsNew).toHaveBeenCalledWith(expect.objectContaining(input), false);
