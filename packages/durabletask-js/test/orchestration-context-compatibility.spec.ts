@@ -3,7 +3,7 @@
 
 import { ExternalEventTask, OrchestrationContext, Task } from "../src";
 
-class ExistingOrchestrationContext extends OrchestrationContext {
+class ExistingOrchestrationContext<T = unknown> extends OrchestrationContext {
   readonly name = "existing-orchestrator";
   readonly instanceId = "existing-instance";
   readonly parent = undefined;
@@ -18,18 +18,27 @@ class ExistingOrchestrationContext extends OrchestrationContext {
   createTimer: OrchestrationContext["createTimer"] = jest.fn();
   callActivity: OrchestrationContext["callActivity"] = jest.fn();
   callSubOrchestrator: OrchestrationContext["callSubOrchestrator"] = jest.fn();
-  waitForExternalEvent: (name: string) => Task<any> = () => new Task();
   continueAsNew: OrchestrationContext["continueAsNew"] = jest.fn();
   setCustomStatus: OrchestrationContext["setCustomStatus"] = jest.fn();
   sendEvent: OrchestrationContext["sendEvent"] = jest.fn();
   newGuid: OrchestrationContext["newGuid"] = jest.fn();
+
+  waitForExternalEvent(_name: string): Task<T> {
+    return new Task<T>();
+  }
 }
 
 describe("OrchestrationContext subclass compatibility", () => {
-  it("accepts existing contexts that return a noncancellable task for an event", () => {
-    const context: OrchestrationContext = new ExistingOrchestrationContext();
-    const approval: ExternalEventTask<string> = context.waitForExternalEvent<string>("Approval");
-    expect(approval.cancel).toBeUndefined();
+  it("accepts one-argument overrides with fixed result types and no cancellation", () => {
+    const contexts: OrchestrationContext[] = [
+      new ExistingOrchestrationContext<string>(),
+      new ExistingOrchestrationContext<unknown>(),
+      new ExistingOrchestrationContext<any>(),
+    ];
+    for (const context of contexts) {
+      const approval: ExternalEventTask<unknown> = context.waitForExternalEvent("Approval");
+      expect(approval.cancel).toBeUndefined();
+    }
   });
 
   it("allows a concrete subclass without a sourceInstanceId implementation", () => {

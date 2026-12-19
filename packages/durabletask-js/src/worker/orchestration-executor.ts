@@ -495,18 +495,15 @@ export class OrchestrationExecutor {
     const taskList = eventName ? ctx._pendingEvents[eventName] : undefined;
     const decodedResult = parseJsonField(event.getEventraised()?.getInput());
 
+    // Match .NET: the newest live waiter wins. Buffered messages remain FIFO.
     // After continue-as-new, old listeners must not consume events for the next execution.
-    if (taskList && !ctx._isComplete) {
-      const eventTask = taskList.shift();
-
-      if (eventTask) {
-        eventTask.complete(decodedResult);
-      }
-
-      if ((taskList?.length ?? 0) === 0 && eventName) {
+    const eventTask = ctx._isComplete ? undefined : taskList?.pop();
+    if (eventTask) {
+      if (eventName && !taskList?.length) {
         delete ctx._pendingEvents[eventName];
       }
 
+      eventTask.complete(decodedResult);
       await ctx.resume();
     } else {
       if (eventName) {

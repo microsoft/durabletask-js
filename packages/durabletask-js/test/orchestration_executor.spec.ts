@@ -28,6 +28,7 @@ import { NoOpLogger, StructuredLogger, LogEvent } from "../src/types/logger.type
 import { EVENT_ORCHESTRATION_UNEXPECTED_EVENT } from "../src/worker/logs";
 import { ActivityContext } from "../src/task/context/activity-context";
 import { CompletableTask } from "../src/task/completable-task";
+import { TaskCancelledError } from "../src/task/exception/task-cancelled-error";
 import { Task } from "../src/task/task";
 import { getName, whenAll, whenAny } from "../src/task";
 import { RuntimeOrchestrationContext } from "../src/worker/runtime-orchestration-context";
@@ -759,18 +760,23 @@ describe("Orchestration Executor", () => {
     expect(completeAction?.getResult()?.getValue()).toEqual("42");
   });
 
-  it.each(["replace", "buffer", "reuse"])(
-    "delivers the first approval after replaying a reminder timeout (%s)",
-    async (scenario) => {
+  it.each([
+    { mode: "cancel", duringReminder: false },
+    { mode: "cancel", duringReminder: true },
+    { mode: "reuse", duringReminder: true },
+    { mode: "replace without cancel", duringReminder: false },
+  ])(
+    "delivers the first approval after a timeout ($mode, during reminder=$duringReminder)",
+    async ({ mode, duringReminder }) => {
       const registry = new Registry();
       registry.addNamedOrchestrator("Reminder", async function* (ctx) {
-        let approval = ctx.waitForExternalEvent<string>("Approval");
+        let approval = ctx.waitForExternalEvent("Approval");
         const reminder = ctx.createTimer(60);
         const winner: Task<unknown> = yield whenAny([approval, reminder]);
         if (winner === reminder) {
-          if (scenario !== "reuse") approval.cancel?.();
+          if (mode === "cancel") approval.cancel?.();
           yield ctx.callActivity("SendReminder");
-          if (scenario !== "reuse") approval = ctx.waitForExternalEvent<string>("approval");
+          if (mode !== "reuse") approval = ctx.waitForExternalEvent("approval");
         }
         const value: string = yield approval;
         return { value, canceled: approval.cancel?.(), result: approval.getResult() };
@@ -790,7 +796,7 @@ describe("Orchestration Executor", () => {
 
       const sent = newTaskCompletedEvent(2);
       const approval = newEventRaisedEvent("APPROVAL", '"first"');
-      const [before, after] = scenario === "buffer" ? [approval, sent] : [sent, approval];
+      const [before, after] = duringReminder ? [approval, sent] : [sent, approval];
       const replay = await new OrchestrationExecutor(registry, testLogger).execute(
         TEST_INSTANCE_ID,
         [...history, fired, newTaskScheduledEvent(2, "SendReminder"), before],
@@ -803,28 +809,85 @@ describe("Orchestration Executor", () => {
     },
   );
 
-  it("removes only the canceled waiter from the case-insensitive event queue", async () => {
+  it.each([1, 2])("delivers to the newest live same-name wait after canceling wait %i", async (index) => {
     const registry = new Registry();
-    registry.addNamedOrchestrator("FIFO", async function* (ctx) {
-      const first = ctx.waitForExternalEvent<number>("Approval");
-      const abandoned = ctx.waitForExternalEvent<number>("APPROVAL");
-      const last = ctx.waitForExternalEvent<number>("approval");
-      const canceled = abandoned.cancel?.();
-      const repeated = abandoned.cancel?.();
-      const values: number[] = yield whenAll([first, last]);
-      return { canceled, repeated, values };
+    registry.addNamedOrchestrator("Waits", async function* (ctx): ReturnType<TOrchestrator> {
+      const waits = ["Approval", "APPROVAL", "approval"].map((name) => ctx.waitForExternalEvent(name));
+      const [abandoned] = waits.splice(index, 1);
+      abandoned.cancel?.();
+      return yield whenAll(waits);
     });
 
+    const history = [newOrchestratorStartedEvent(), newExecutionStartedEvent("Waits", TEST_INSTANCE_ID)];
+    const first = newEventRaisedEvent("approval", "0");
+    const partial = await new OrchestrationExecutor(registry, testLogger).execute(TEST_INSTANCE_ID, history, [first]);
+    expect(partial.actions).toEqual([]);
     const result = await new OrchestrationExecutor(registry, testLogger).execute(
       TEST_INSTANCE_ID,
-      [newOrchestratorStartedEvent(), newExecutionStartedEvent("FIFO", TEST_INSTANCE_ID)],
-      [newEventRaisedEvent("approval", "0"), newEventRaisedEvent("Approval", "1")],
+      [...history, first],
+      [newEventRaisedEvent("Approval", "false")],
     );
-    const completed = getAndValidateSingleCompleteOrchestrationAction(result);
-    expect(completed?.getResult()?.getValue()).toBe(
-      JSON.stringify({ canceled: true, repeated: false, values: [0, 1] }),
-    );
+    expect(getAndValidateSingleCompleteOrchestrationAction(result)?.getResult()?.getValue()).toBe("[false,0]");
   });
+
+  it.each([false, true])("throws a canceled wait into the generator after another yield=%s", async (afterYield) => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("Cancel", function* (ctx): Generator<Task<unknown>, unknown, unknown> {
+      if (afterYield) yield ctx.waitForExternalEvent("start");
+      const wait = ctx.waitForExternalEvent("A");
+      wait.cancel?.();
+      try {
+        yield wait;
+        return "unexpected success";
+      } catch (error) {
+        if (!(error instanceof TaskCancelledError)) throw error;
+        return yield ctx.waitForExternalEvent("A");
+      }
+    });
+
+    const result = await new OrchestrationExecutor(registry, testLogger).execute(TEST_INSTANCE_ID, [], [
+      newExecutionStartedEvent("Cancel", TEST_INSTANCE_ID),
+      newEventRaisedEvent("start"),
+      newEventRaisedEvent("A", '"received"'),
+    ]);
+    expect(getAndValidateSingleCompleteOrchestrationAction(result)?.getResult()?.getValue()).toBe('"received"');
+  });
+
+  it.each(["sibling", "nested race"])(
+    "contains cancellation in a losing whenAll while yielding the %s",
+    async (target) => {
+      const registry = new Registry();
+      registry.addNamedOrchestrator("Shared", async function* (ctx): ReturnType<TOrchestrator> {
+        const a = ctx.waitForExternalEvent("A");
+        const b = ctx.waitForExternalEvent("B");
+        const all = whenAll([a, b]);
+        yield whenAny([all, ctx.createTimer(1)]);
+        a.cancel?.();
+        if (target === "sibling") return yield b;
+
+        const winner: Task<unknown> = yield whenAny([all, ctx.waitForExternalEvent("C")]);
+        if (winner !== all) return "wrong winner";
+        try {
+          yield all;
+        } catch (error) {
+          if (!(error instanceof TaskCancelledError)) throw error;
+          return b.getResult();
+        }
+      });
+
+      const due = new Date(1000);
+      const history = [
+        newOrchestratorStartedEvent(new Date(0)),
+        newExecutionStartedEvent("Shared", TEST_INSTANCE_ID),
+        newTimerCreatedEvent(1, due),
+        newTimerFiredEvent(1, due),
+      ];
+      const result = await new OrchestrationExecutor(registry, testLogger).execute(TEST_INSTANCE_ID, history, [
+        newEventRaisedEvent("B", '"B1"'),
+      ]);
+      expect(getAndValidateSingleCompleteOrchestrationAction(result)?.getResult()?.getValue()).toBe('"B1"');
+    },
+  );
 
   it("should test that an orchestration can receive an event that arrives earlier than expected", async () => {
     const orchestrator: TOrchestrator = async function* (ctx: OrchestrationContext, _: any): any {

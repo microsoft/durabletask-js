@@ -7,8 +7,10 @@ import { OrchestrationContext } from "../task/context/orchestration-context";
 import { ParentOrchestrationInstance } from "../types/parent-orchestration-instance.type";
 import * as pb from "../proto/orchestrator_service_pb";
 import * as ph from "../utils/pb-helper.util";
-import { CancellableTask } from "../task/cancellable-task";
+import { ExternalEventWait } from "../task/cancellable-task";
 import { CompletableTask } from "../task/completable-task";
+import { TaskCancelledError } from "../task/exception/task-cancelled-error";
+import { hasEventCancellation } from "../task/when-all-task";
 import { RetryTaskBase, RetryTaskType } from "../task/retry-task-base";
 import { RetryableTask } from "../task/retryable-task";
 import { RetryHandlerTask } from "../task/retry-handler-task";
@@ -202,8 +204,10 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
         throw new Error("The orchestrator generator yielded a non-Task object");
       } else if (this._previousTask.isComplete) {
         while (true) {
-          const taskResult: unknown = this._previousTask.getResult();
-          const { done, value } = await this._generator.next(taskResult);
+          const previous: Task<unknown> = this._previousTask;
+          const { done, value } = hasEventCancellation(previous)
+            ? await this._generator.throw(new TaskCancelledError())
+            : await this._generator.next(previous.getResult());
 
           // If we are done, raise StopIteration
           if (done) {
@@ -489,13 +493,14 @@ export class RuntimeOrchestrationContext extends OrchestrationContext {
     this._bufferedEventsInOrder.add(event);
   }
 
-  waitForExternalEvent<T>(name: string): CancellableTask<T> {
+  waitForExternalEvent<T>(name: string, timeout?: number | Date): ExternalEventWait<T> {
     if (!name) {
       throw new Error("waitForExternalEvent: 'name' is required and cannot be empty.");
     }
 
-    const externalEventTask = new CancellableTask<T>();
     const eventName = name.toLowerCase();
+    const timer = timeout === undefined ? undefined : this.createTimer(timeout);
+    const externalEventTask = new ExternalEventWait<T>(timer);
     const eventList = this._bufferedEventsByName[eventName];
     const event = eventList?.shift();
 
