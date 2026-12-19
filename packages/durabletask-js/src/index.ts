@@ -24,7 +24,7 @@ export {
 } from "./worker/work-item-filters";
 
 // Contexts
-export { OrchestrationContext } from "./task/context/orchestration-context";
+export { OrchestrationContext, ExternalEventTask } from "./task/context/orchestration-context";
 export { ActivityContext } from "./task/context/activity-context";
 
 // Orchestration types and utilities

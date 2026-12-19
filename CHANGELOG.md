@@ -39,6 +39,9 @@
 - Add `ConcurrencyOptions` to configure the orchestration, activity, and entity concurrency
   hints sent by `TaskHubGrpcWorker` to the backend.
 - Add an optional `newVersion` parameter to `OrchestrationContext.continueAsNew()` for version migrations.
+- Add `cancel()` and `isCanceled` to external event waits and an optional durable timeout
+  to `waitForExternalEvent(name, secondsOrDeadline)`. Yielding a canceled wait throws a
+  catchable `TaskCancelledError`. `whenAny` still leaves losing tasks active for reuse.
 - Implement entity support in the in-memory testing backend ([#341](https://github.com/microsoft/durabletask-js/pull/341))
 - Add the top-level `StartOrchestrationOptions.dedupeStatuses` option, `ValidDedupeStatuses`, and
   `OrchestrationAlreadyExistsError`, aligned with the .NET status-based duplicate rejection and
@@ -117,12 +120,12 @@
 - Preserve trailing external events in the same work item after `continueAsNew(..., true)`,
   rather than delivering them to abandoned listeners in the previous execution. Already-consumed
   events are not duplicated; `saveEvents=false` still discards unprocessed events. Case-insensitive
-  event-name matching, per-name FIFO ordering, and payload values are unchanged.
+  event-name matching, per-name FIFO buffering, and payload values are unchanged.
 - Preserve arrival order across names for unconsumed external events in `continueAsNew(..., true)`.
   Earlier workers grouped events by name, which could change the winner of `whenAny` in the
   next execution. Already committed history is unchanged.
 - Handle external event names such as `constructor` and `__proto__` without failing the
-  orchestration. Case-insensitive matching, per-name FIFO ordering, and unprocessed-event
+  orchestration. Case-insensitive matching, per-name FIFO buffering, and unprocessed-event
   carryover through continue-as-new are preserved.
 - Make the Durable Task activity execution span active while user activity code runs, so
   spans created by activities inherit the correct parent across awaits and concurrent executions.
@@ -157,6 +160,11 @@
 
 ### Breaking changes
 
+- For multiple pending waits with the same case-insensitive event name, the newest wait
+  now receives the next event instead of the oldest, matching .NET. Other waits remain
+  active and buffered messages stay FIFO. Replaying existing histories with overlapping
+  waits can change the actions scheduled. Don't mix worker versions: drain affected
+  instances first or isolate them by orchestration version or task hub.
 - Workers now reject explicit work-item filter names not registered in the corresponding
   task kind at `start()`, before connecting. Previously these configurations could start.
   One error lists all missing names; register them or remove them from the filters before

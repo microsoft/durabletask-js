@@ -62,7 +62,7 @@ const approvalOrchestrator: TOrchestrator = async function* (ctx: OrchestrationC
   ctx.setCustomStatus({ stage: "Awaiting approval", requestId });
 
   // Step 2: Race external event vs timer
-  const approvalEvent = ctx.waitForExternalEvent<{ approved: boolean }>("approval");
+  const approvalEvent = ctx.waitForExternalEvent("approval");
   const timeout = ctx.createTimer(5); // 5 seconds
 
   const winner = yield whenAny([approvalEvent, timeout]);
@@ -70,7 +70,7 @@ const approvalOrchestrator: TOrchestrator = async function* (ctx: OrchestrationC
   let result: string;
   if (winner === approvalEvent) {
     // Human responded in time
-    const decision = approvalEvent.getResult();
+    const decision: { approved: boolean } = approvalEvent.getResult();
     ctx.setCustomStatus({ stage: "Processing", requestId, approved: decision.approved });
     result = yield ctx.callActivity(processApproval, { requestId, approved: decision.approved });
   } else {
@@ -107,10 +107,10 @@ const notifierOrchestrator: TOrchestrator = async function* (
  */
 const multiEventOrchestrator: TOrchestrator = async function* (ctx: OrchestrationContext): any {
   ctx.setCustomStatus("Waiting for event 1");
-  const event1: string = yield ctx.waitForExternalEvent<string>("event1");
+  const event1: string = yield ctx.waitForExternalEvent("event1");
 
   ctx.setCustomStatus("Waiting for event 2");
-  const event2: string = yield ctx.waitForExternalEvent<string>("event2");
+  const event2: string = yield ctx.waitForExternalEvent("event2");
 
   ctx.setCustomStatus("All events received");
   return { event1, event2 };
