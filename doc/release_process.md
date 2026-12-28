@@ -19,11 +19,10 @@ This is an **npm workspaces** monorepo. The official build (`eng/ci/official-bui
 
 Core must be published before a dependent package requiring that version:
 
-- **`@microsoft/durabletask-js` (core) must be published before `durable-functions`.** The compat package declares an **exact** dependency on core (currently `"@microsoft/durabletask-js": "0.4.1"`). If `durable-functions` is published while that exact core version is not yet on npm, the published compat package is **uninstallable**.
-- **Azure Blob and Azure-managed now require core `>=0.4.1`.** Core `0.4.1` is the first source version containing `PayloadStore` and the payload transport APIs; the already-published `0.4.0` cannot satisfy this floor. Publish core before either extension. The extensions remain unordered relative to each other and `durable-functions`, and their own version numbers remain independent.
-- The Azure-managed worker's default stream recovery also requires a core that implements `reconnectOnUnconfirmedAbandonment`. If core `0.4.1` ships without that option, raise the Azure-managed core peer floor to the first release that includes it before publishing the builder. An older core silently ignores unknown worker options.
+- **`@microsoft/durabletask-js` (core) must be published before `durable-functions`.** The compat package declares an **exact** dependency on core. If `durable-functions` is published while that exact core version is not yet on npm, the published compat package is **uninstallable**.
+- **Azure Blob and Azure-managed require core `>=0.4.1`.** This peer range excludes published `0.4.0`, which lacks `PayloadStore` and the payload transport APIs. Core `0.5.0` includes these APIs and the `reconnectOnUnconfirmedAbandonment` option required by the Azure-managed worker. Publish core before either extension. The extensions remain unordered relative to each other and `durable-functions`, and their own version numbers remain independent.
 
-Merge the complete six-phase large-payload review stack before releasing any of these changes. Partial phases are review boundaries, not releases. For the first payload-capable core release, explicitly select `version: 0.4.1` in **Prepare Release**. The source version is already reserved as `0.4.1`; leaving the version input empty would auto-increment it. No package is published by the feature PRs.
+Merge all six large-payload phases before releasing. Use the [manual release process](#manual-release-process-alternative) for the first payload-capable core release, `0.5.0`. The source version `0.4.1` was reserved but is not a separate release.
 
 ## Versioning Scheme
 
@@ -189,6 +188,8 @@ Then update the affected cross-package dependency **for the package you are rele
       "@microsoft/durabletask-js": "X.Y.Z"  // exact — no range; must be published on npm first
   }
   ```
+
+  Keep the core workspace version and compat pin in `package-lock.json` and the compat pin in `test/e2e-functions/test-app/package-lock.json` in sync with the manifests.
 
 ### 3. Update the Changelog
 
