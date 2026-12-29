@@ -1,9 +1,16 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { EntityInstanceId, OrchestrationState, OrchestrationStatus } from "@microsoft/durabletask-js";
+import {
+  EntityInstanceId,
+  OrchestrationState,
+  OrchestrationStatus,
+  Page,
+  createAsyncPageable,
+} from "@microsoft/durabletask-js";
 import { HttpRequest } from "@azure/functions";
 import { DurableFunctionsClient } from "../../src/client";
+import { BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME } from "../../src/http/builtin";
 import { DurableOrchestrationStatus, OrchestrationRuntimeStatus } from "../../src/orchestration-status";
 import { EntityStateResponse } from "../../src/entity-state-response";
 import { PurgeHistoryResult } from "../../src/purge-history-result";
@@ -14,20 +21,14 @@ const CLIENT_CONFIG = {
   requiredQueryStringParameters: "code=secret",
 };
 
-function stateOf(instanceId: string, status = OrchestrationStatus.RUNNING): OrchestrationState {
+function stateOf(instanceId: string, status = OrchestrationStatus.RUNNING, name = "orch"): OrchestrationState {
   return new OrchestrationState(
     instanceId,
-    "orch",
+    name,
     status,
     new Date("2026-01-01T00:00:00.000Z"),
     new Date("2026-01-01T00:00:00.000Z"),
   );
-}
-
-async function* asyncGen<T>(items: T[]): AsyncGenerator<T> {
-  for (const item of items) {
-    yield item;
-  }
 }
 
 describe("DurableFunctionsClient query methods", () => {
@@ -123,12 +124,15 @@ describe("DurableFunctionsClient query methods", () => {
     }
   });
 
-  it("getStatusAll maps every instance from the paged query", async () => {
+  it("getStatusAll skips a page of internal HTTP pollers and keeps similarly named user orchestrations", async () => {
     const client = new DurableFunctionsClient(CLIENT_CONFIG);
     try {
-      const getAll = jest
-        .spyOn(client, "getAllInstances")
-        .mockReturnValue(asyncGen([stateOf("a"), stateOf("b")]) as never);
+      const poll = stateOf("poll", OrchestrationStatus.RUNNING, BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME);
+      const similar = stateOf("b", OrchestrationStatus.RUNNING, `${BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME}Copy`);
+      const pages = createAsyncPageable(async (token) =>
+        token === undefined ? new Page([poll], "next") : new Page([stateOf("a"), similar]),
+      );
+      const getAll = jest.spyOn(client, "getAllInstances").mockReturnValue(pages);
 
       const all = await client.getStatusAll();
       expect(getAll).toHaveBeenCalledWith({ fetchInputsAndOutputs: true });
@@ -139,12 +143,14 @@ describe("DurableFunctionsClient query methods", () => {
     }
   });
 
-  it("getStatusBy maps the v3 filter to a core query", async () => {
+  it("getStatusBy maps the v3 filter to a core query and omits matching internal HTTP pollers", async () => {
     const client = new DurableFunctionsClient(CLIENT_CONFIG);
     try {
-      const getAll = jest
-        .spyOn(client, "getAllInstances")
-        .mockReturnValue(asyncGen([stateOf("a", OrchestrationStatus.COMPLETED)]) as never);
+      const page = new Page([
+        stateOf("a", OrchestrationStatus.COMPLETED),
+        stateOf("poll", OrchestrationStatus.COMPLETED, BUILTIN_HTTP_POLL_ORCHESTRATOR_NAME),
+      ]);
+      const getAll = jest.spyOn(client, "getAllInstances").mockReturnValue(createAsyncPageable(async () => page));
 
       const from = new Date("2026-01-01T00:00:00.000Z");
       const to = new Date("2026-01-02T00:00:00.000Z");
@@ -160,6 +166,7 @@ describe("DurableFunctionsClient query methods", () => {
         statuses: [OrchestrationStatus.COMPLETED],
         fetchInputsAndOutputs: true,
       });
+      expect(result.map((s) => s.instanceId)).toEqual(["a"]);
       expect(result[0].runtimeStatus).toBe(OrchestrationRuntimeStatus.Completed);
     } finally {
       await client.stop();

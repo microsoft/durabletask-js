@@ -28,6 +28,7 @@
 
 ### Fixes
 
+- Omit internal `callHttp` polling sub-orchestrations from `getStatusAll()` and `getStatusBy()`.
 - Forward the active Functions invocation ID in client gRPC metadata, including `getClient(context)`
   and `app.client.*` starters. Invocation-local scoping preserves correlation across awaits and
   concurrent calls without retaining IDs on cached clients or changing channel reuse. Calls outside
