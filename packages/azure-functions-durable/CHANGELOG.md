@@ -37,6 +37,9 @@
   nested failures. This does not collect arbitrary JavaScript `Error` fields.
 - Forward the optional `reason` from the classic `suspend()` / `resume()` aliases to the
   core client instead of ignoring it, preserving literal strings including empty strings.
+- Fix `waitForCompletionOrCreateCheckStatusResponse()` to propagate non-timeout wait errors and
+  response construction errors instead of returning HTTP 202. Timeouts and pending orchestrations
+  still return the 202 check-status response.
 - Preserve nested task `innerFailure` details in `durable-functions/testing` results.
 - Inherit core version-aware replay dispatch and worker child defaults in the embedded
   `DurableFunctionsWorker`, including classic-context wrappers. Host `app.*` function registrations
