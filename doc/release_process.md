@@ -20,9 +20,9 @@ This is an **npm workspaces** monorepo. The official build (`eng/ci/official-bui
 Core must be published before a dependent package requiring that version:
 
 - **`@microsoft/durabletask-js` (core) must be published before `durable-functions`.** The compat package declares an **exact** dependency on core. If `durable-functions` is published while that exact core version is not yet on npm, the published compat package is **uninstallable**.
-- **Azure Blob and Azure-managed require core `>=0.4.1`.** This peer range excludes published `0.4.0`, which lacks `PayloadStore` and the payload transport APIs. Core `0.5.0` includes these APIs and the `reconnectOnUnconfirmedAbandonment` option required by the Azure-managed worker. Publish core before either extension. The extensions remain unordered relative to each other and `durable-functions`, and their own version numbers remain independent.
+- **Azure Blob and Azure-managed `0.5.0` require core `>=0.5.0`.** Core `0.5.0` is the first release with `PayloadStore`, the payload transport APIs, and the `reconnectOnUnconfirmedAbandonment` option used by the Azure-managed worker. Publish and verify core before either extension. The extensions remain unordered relative to each other and `durable-functions`, and their own version numbers remain independent.
 
-Merge all six large-payload phases before releasing. Use the [manual release process](#manual-release-process-alternative) for the first payload-capable core release, `0.5.0`. The source version `0.4.1` was reserved but is not a separate release.
+All six large-payload phases belong to the same feature. Partial phases are review boundaries, not releases. The source version `0.4.1` was reserved but is not a separate release.
 
 ## Versioning Scheme
 
@@ -173,7 +173,7 @@ Bump the `"version"` field in **only the package you are releasing**:
 
 Then update the affected cross-package dependency **for the package you are releasing**:
 
-- **`@microsoft/durabletask-js-azureblob` and `@microsoft/durabletask-js-azuremanaged`** declare a peer **floor** on core. Raise it when the package requires a newer core API — it does not have to equal the extension's own release version. The payload API floor is `>=0.4.1`; never lower it to the incompatible published `0.4.0`:
+- **`@microsoft/durabletask-js-azureblob` and `@microsoft/durabletask-js-azuremanaged`** declare a peer **floor** on core. Raise it when the package requires a newer core API — it does not have to equal the extension's own release version. The payload API floor is `>=0.5.0`:
 
   ```jsonc
   "peerDependencies": {
