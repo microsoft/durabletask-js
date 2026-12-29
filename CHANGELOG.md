@@ -2,12 +2,6 @@
 
 ### New
 
-### Fixes
-
-## v0.5.0 (2026-12-28)
-
-### New
-
 - Add opt-in `payloads` storage to gRPC clients/workers, with transparent UTF-8-size-based
   externalization and awaited query/history/work-item hydration across orchestration, activity,
   and entity V1/V2 payloads. Add the optional `@microsoft/durabletask-js-azureblob` storage package.
@@ -183,51 +177,6 @@
   canceled (`TaskCancelledError`). This matches Python's timer cancellation contract, including
   propagation from whenAll's final child callback. Drain affected instances before changing
   interval settings, mixing versions, or rolling back.
-
-### Changes
-
-- Recover gRPC client channels after consecutive transport failures ([#411](https://github.com/microsoft/durabletask-js/pull/411))
-- fix(core): stop late timers from scheduling work after completion ([#407](https://github.com/microsoft/durabletask-js/pull/407))
-- fix(worker): fail entity operations on permanent output payload errors ([#410](https://github.com/microsoft/durabletask-js/pull/410))
-- fix(core): preserve external event order across continue-as-new ([#409](https://github.com/microsoft/durabletask-js/pull/409))
-- fix(core): Run synchronous generator orchestrators instead of completing with `{}` ([#408](https://github.com/microsoft/durabletask-js/pull/408))
-- fix(deps): address Dependabot alerts in the SDK and Functions test app ([#406](https://github.com/microsoft/durabletask-js/pull/406))
-- Reconnect the AzureManaged worker stream after unconfirmed abandonment ([#402](https://github.com/microsoft/durabletask-js/pull/402))
-- Replay backend affinity cookies from clients and workers ([#404](https://github.com/microsoft/durabletask-js/pull/404))
-- feat: [5/6] add reserved payload cleanup worker tasks ([#392](https://github.com/microsoft/durabletask-js/pull/392))
-- feat: [4/6] add payload purge protocol and client lifecycle ([#391](https://github.com/microsoft/durabletask-js/pull/391))
-- build(deps): bump @grpc/grpc-js ([#380](https://github.com/microsoft/durabletask-js/pull/380))
-- feat: [2/6] integrate payloads with clients workers and history ([#389](https://github.com/microsoft/durabletask-js/pull/389))
-- feat: add core payload contracts and bounded processing ([#388](https://github.com/microsoft/durabletask-js/pull/388))
-- Expose orchestration clone source instance ID ([#385](https://github.com/microsoft/durabletask-js/pull/385))
-- fix: complete shared and duplicate whenAll tasks ([#383](https://github.com/microsoft/durabletask-js/pull/383))
-- fix: preserve trailing events after continue-as-new ([#386](https://github.com/microsoft/durabletask-js/pull/386))
-- fix: handle prototype-colliding external event names ([#384](https://github.com/microsoft/durabletask-js/pull/384))
-- fix: activate activity trace context ([#381](https://github.com/microsoft/durabletask-js/pull/381))
-- fix: validate explicit worker filters at startup ([#379](https://github.com/microsoft/durabletask-js/pull/379))
-- feat: expose purge completion status ([#378](https://github.com/microsoft/durabletask-js/pull/378))
-- feat: add orchestration state status predicates ([#376](https://github.com/microsoft/durabletask-js/pull/376))
-- fix: preserve received failure properties ([#375](https://github.com/microsoft/durabletask-js/pull/375))
-- feat: expose orchestration context name ([#373](https://github.com/microsoft/durabletask-js/pull/373))
-- feat: forward optional suspend and resume reasons ([#372](https://github.com/microsoft/durabletask-js/pull/372))
-- fix: preserve nested task failure details ([#371](https://github.com/microsoft/durabletask-js/pull/371))
-- feat: expose activity request name and version in context ([#370](https://github.com/microsoft/durabletask-js/pull/370))
-- feat: add versioned task registration and dispatch ([#368](https://github.com/microsoft/durabletask-js/pull/368))
-- fix: align long durable timers and cancellation with Python ([#366](https://github.com/microsoft/durabletask-js/pull/366))
-- feat(worker): align history streaming with .NET ([#363](https://github.com/microsoft/durabletask-js/pull/363))
-- fix: retry worker response delivery on transient gRPC failures ([#365](https://github.com/microsoft/durabletask-js/pull/365))
-- fix(client): cancel waits and recover completion deadlines ([#362](https://github.com/microsoft/durabletask-js/pull/362))
-- feat: configure core worker concurrency hints ([#359](https://github.com/microsoft/durabletask-js/pull/359))
-- fix: reconnect silent worker streams ([#357](https://github.com/microsoft/durabletask-js/pull/357))
-- fix: bound worker hello and cancel reconnect backoff ([#353](https://github.com/microsoft/durabletask-js/pull/353))
-- feat: support versioned continue-as-new ([#351](https://github.com/microsoft/durabletask-js/pull/351))
-- Support status-based orchestration ID reuse policy ([#352](https://github.com/microsoft/durabletask-js/pull/352))
-- feat(testing): implement entity support in the in-memory backend ([#341](https://github.com/microsoft/durabletask-js/pull/341))
-- fix: cancel pending timers on continue-as-new in InMemoryOrchestrationBackend ([#328](https://github.com/microsoft/durabletask-js/pull/328))
-- fix: propagate exceptions from immediately-failed tasks in resume() loop ([#329](https://github.com/microsoft/durabletask-js/pull/329))
-- [copilot-finds] Bug: Add missing input validation to signalEntity() and getEntity() client methods ([#325](https://github.com/microsoft/durabletask-js/pull/325))
-- refactor: remove dead _failedTasks field and unused async-pageable.ts ([#284](https://github.com/microsoft/durabletask-js/pull/284))
-- fix: waitForState timeout handler fails to remove stale waiter ([#330](https://github.com/microsoft/durabletask-js/pull/330))
 
 ## v0.4.0 (2026-07-31)
 
