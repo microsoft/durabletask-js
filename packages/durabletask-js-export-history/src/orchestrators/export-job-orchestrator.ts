@@ -3,6 +3,7 @@
 
 import {
   OrchestrationContext,
+  RetryPolicy,
   Task,
   TOrchestrator,
   EntityInstanceId,
@@ -24,18 +25,21 @@ import {
 import { ListTerminalInstancesRequest, InstancePage } from "../activities/list-terminal-instances-activity";
 import { ExportRequest, ExportResult } from "../activities/export-instance-history-activity";
 
-const MAX_RETRY_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 3;
 const MIN_BACKOFF_SECONDS = 60; // 1 minute
 const MAX_BACKOFF_SECONDS = 300; // 5 minutes
 const CONTINUE_AS_NEW_FREQUENCY = 5;
 
 const CONTINUOUS_EXPORT_IDLE_DELAY_MS = 60_000; // 1 minute
 
-// NOTE: Per-activity RetryPolicy is intentionally omitted due to a DTS server-side bug
-// where RetryPolicy timestamps cause "Timestamp contains invalid values" errors.
-// Fault tolerance is provided by the batch-level retry loop with exponential backoff.
-// TODO: Restore RetryPolicy once the DTS Timestamp bug is fixed.
-// See .NET equivalent: ExportActivityRetryPolicy (3 attempts, 15s first retry, 2x backoff, 60s max)
+// The SDK evaluates the policy locally and schedules ordinary durable timers from
+// orchestration time. No retry-policy timestamps are sent to DTS.
+const LIST_RETRY_POLICY = new RetryPolicy({
+  maxNumberOfAttempts: MAX_ATTEMPTS,
+  firstRetryIntervalInMilliseconds: 15_000,
+  backoffCoefficient: 2,
+  maxRetryIntervalInMilliseconds: 60_000,
+});
 
 /**
  * Batch export result tracking success/failure across a batch.
@@ -53,7 +57,7 @@ interface BatchExportResult {
  * 1. Querying orchestration instances using ListTerminalInstancesActivity
  * 2. Exporting their history to blob storage using ExportInstanceHistoryActivity
  * 3. Committing checkpoints to track progress
- * 4. Handling batch retries with exponential backoff
+ * 4. Retrying failed list calls and individual exports with durable exponential backoff
  * 5. Supporting both batch and continuous export modes
  */
 export const exportJobOrchestrator: TOrchestrator = async function* (
@@ -63,6 +67,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
   // Reconstruct EntityInstanceId from its string representation
   const jobEntityId = EntityInstanceId.fromString(input.jobEntityId);
   const jobId = jobEntityId.key;
+  const retryFailedInstances = input.retryFailedInstances === true;
 
   try {
     // Get the export job state and configuration from the entity
@@ -86,6 +91,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
       processedCycles++;
       if (processedCycles > CONTINUE_AS_NEW_FREQUENCY) {
         const newRequest: ExportJobRunRequest = {
+          retryFailedInstances: true,
           jobEntityId: jobEntityId.toString(),
           processedCycles: 0,
         };
@@ -115,6 +121,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
       const pageResult: InstancePage = yield ctx.callActivity(
         LIST_TERMINAL_INSTANCES_ACTIVITY_NAME,
         listRequest,
+        retryFailedInstances ? { retry: LIST_RETRY_POLICY } : undefined,
       );
 
       const instancesToExport = pageResult.instanceIds;
@@ -138,6 +145,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
         ctx,
         instancesToExport,
         config,
+        retryFailedInstances,
       );
 
       // Commit checkpoint based on batch result
@@ -159,10 +167,10 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
         }
       } else {
         yield* commitCheckpoint(ctx, jobEntityId, {
-          scannedInstances: 0,
-          exportedInstances: 0,
+          scannedInstances: retryFailedInstances ? scannedCount : 0,
+          exportedInstances: retryFailedInstances ? batchResult.exportedCount : 0,
           failures: batchResult.failures,
-        } as CommitCheckpointRequest);
+        });
 
         const failures = batchResult.failures ?? [];
         let failureDetails = failures
@@ -175,7 +183,7 @@ export const exportJobOrchestrator: TOrchestrator = async function* (
         }
 
         throw new Error(
-          `Export job '${jobId}' batch export failed after ${MAX_RETRY_ATTEMPTS} retry attempts. ` +
+          `Export job '${jobId}' batch export failed after ${MAX_ATTEMPTS} attempts. ` +
             `Failure details: ${failureDetails || "No failure details available"}`,
         );
       }
@@ -199,25 +207,28 @@ async function* processBatchWithRetry(
   ctx: OrchestrationContext,
   instanceIds: string[],
   config: ExportJobConfiguration,
+  retryFailedInstances: boolean,
 ): AsyncGenerator<any, BatchExportResult, any> {
-  for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
-    // Export all instances in the batch, respecting MaxParallelExports
-    const results: ExportResult[] = yield* exportBatch(ctx, instanceIds, config);
+  let pending = instanceIds;
+  let exportedCount = 0;
+  for (let attempt = 1; ; attempt++) {
+    const results = yield* exportBatch(ctx, pending, config, retryFailedInstances);
 
     const failedResults = results.filter((r) => !r.success);
+    exportedCount += results.filter((r) => r.success && !r.skipped).length;
 
     if (failedResults.length === 0) {
       return {
         allSucceeded: true,
-        exportedCount: results.length,
+        exportedCount,
         failures: undefined,
       };
     }
 
-    if (attempt === MAX_RETRY_ATTEMPTS) {
+    if (attempt >= MAX_ATTEMPTS) {
       return {
         allSucceeded: false,
-        exportedCount: results.filter((r) => r.success).length,
+        exportedCount,
         failures: failedResults.map((r) => ({
           instanceId: r.instanceId,
           reason: r.error ?? "Unknown error",
@@ -227,6 +238,13 @@ async function* processBatchWithRetry(
       };
     }
 
+    if (retryFailedInstances) {
+      pending = failedResults.map((r) => r.instanceId);
+    } else {
+      // Unmarked histories scheduled the entire page again, including successes.
+      exportedCount = 0;
+    }
+
     // Exponential backoff before retrying
     const backoffSeconds = Math.min(
       MIN_BACKOFF_SECONDS * Math.pow(2, attempt - 1),
@@ -234,24 +252,21 @@ async function* processBatchWithRetry(
     );
     yield ctx.createTimer(new Date(ctx.currentUtcDateTime.getTime() + backoffSeconds * 1000));
   }
-
-  // Should not reach here
-  return { allSucceeded: true, exportedCount: 0, failures: undefined };
 }
 
 /**
  * Exports a batch of instances, limiting parallelism via config.maxParallelExports.
- * Individual activities use the exportActivityRetryPolicy.
  */
 async function* exportBatch(
   ctx: OrchestrationContext,
   instanceIds: string[],
   config: ExportJobConfiguration,
+  retryFailedInstances: boolean,
 ): AsyncGenerator<any, ExportResult[], any> {
   const results: ExportResult[] = [];
   let exportTasks: Task<ExportResult>[] = [];
 
-  for (const instanceId of instanceIds) {
+  for (const [index, instanceId] of instanceIds.entries()) {
     const exportRequest: ExportRequest = {
       instanceId,
       destination: config.destination,
@@ -265,18 +280,28 @@ async function* exportBatch(
       ),
     );
 
-    // Limit parallel export activities
-    if (exportTasks.length >= config.maxParallelExports) {
+    const groupFull = exportTasks.length >= config.maxParallelExports;
+    if (!groupFull && index + 1 < instanceIds.length) {
+      continue;
+    }
+
+    try {
       const batchResults: ExportResult[] = yield whenAll(exportTasks);
       results.push(...batchResults);
-      exportTasks = [];
-    }
-  }
+    } catch (error) {
+      if (!retryFailedInstances || !(error instanceof AggregateError)) throw error;
 
-  // Wait for remaining export activities
-  if (exportTasks.length > 0) {
-    const remainingResults: ExportResult[] = yield whenAll(exportTasks);
-    results.push(...remainingResults);
+      // whenAll waits for every child even when an activity throws instead of returning a result.
+      const start = results.length;
+      for (const [offset, task] of exportTasks.entries()) {
+        results.push(
+          task.isFailed
+            ? { instanceId: instanceIds[start + offset], success: false, error: task.getException().message }
+            : task.getResult(),
+        );
+      }
+    }
+    exportTasks = [];
   }
 
   return results;

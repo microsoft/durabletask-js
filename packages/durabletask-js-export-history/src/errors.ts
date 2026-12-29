@@ -1,6 +1,14 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
+/** gRPC NOT_FOUND, without a direct dependency on @grpc/grpc-js. */
+const GRPC_STATUS_NOT_FOUND = 5;
+
+/** @internal */
+export function isNotFoundError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === GRPC_STATUS_NOT_FOUND;
+}
+
 /**
  * Error thrown when an invalid export job state transition is attempted.
  */
