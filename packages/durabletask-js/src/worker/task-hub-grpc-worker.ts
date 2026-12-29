@@ -519,6 +519,7 @@ export class TaskHubGrpcWorker {
 
   async internalRunWorker(initialClient: GrpcClient, signal?: AbortSignal): Promise<void> {
     let client = initialClient;
+    // Authentication errors and channel rebuilds clear this streak, but only stream data resets reconnect backoff.
     let consecutiveChannelFailures = 0;
     let settlementBackoff: ExponentialBackoff | undefined;
 
@@ -595,7 +596,6 @@ export class TaskHubGrpcWorker {
         }
         if (status === grpc.status.UNAUTHENTICATED) {
           consecutiveChannelFailures = 0;
-          this._backoff.reset();
         }
       }
 
@@ -606,13 +606,14 @@ export class TaskHubGrpcWorker {
           consecutiveChannelFailures >= this._channelRecreateFailureThreshold
         ) {
           WorkerLogs.channelRecreating(this._logger, consecutiveChannelFailures);
-          const previousStub = client.stub;
+          consecutiveChannelFailures = 0;
+          let replacement: GrpcClient | undefined;
           try {
             const recreatedChannelOptions = {
               ...this._grpcChannelOptions,
               "grpc.use_local_subchannel_pool": 1,
             };
-            client = new GrpcClient(
+            replacement = new GrpcClient(
               this._hostAddress,
               recreatedChannelOptions,
               this._tls,
@@ -620,16 +621,14 @@ export class TaskHubGrpcWorker {
             );
           } catch (err) {
             WorkerLogs.workerError(this._logger, err);
-            consecutiveChannelFailures = 0;
-            this._backoff.reset();
-            continue;
           }
-          this._stub = client.stub;
-          WorkerLogs.channelRecreated(this._logger, this._hostAddress ?? "localhost:4001");
-          consecutiveChannelFailures = 0;
-          this._backoff.reset();
-          this._deferStubClose(previousStub);
-          continue;
+          if (replacement) {
+            const previousStub = client.stub;
+            client = replacement;
+            this._stub = client.stub;
+            WorkerLogs.channelRecreated(this._logger, this._hostAddress ?? "localhost:4001");
+            this._deferStubClose(previousStub);
+          }
         }
       }
 
