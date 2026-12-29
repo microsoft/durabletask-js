@@ -25,8 +25,12 @@ describe("raceWithTimeout", () => {
       await expect(raceWithTimeout(dummyPromise, -Infinity, dummyMessage)).rejects.toThrow(RangeError);
     });
 
-    it("accepts zero as a valid timeoutMs", async () => {
-      await expect(raceWithTimeout(Promise.resolve("ok"), 0, dummyMessage)).resolves.toBe("ok");
+    it("throws RangeError for timeoutMs above the Node.js timer limit", async () => {
+      await expect(raceWithTimeout(Promise.resolve("ok"), 2_147_483_648, dummyMessage)).rejects.toThrow(RangeError);
+    });
+
+    it.each([0, 2_147_483_647])("accepts %i as a valid timeoutMs", async (timeoutMs) => {
+      await expect(raceWithTimeout(Promise.resolve("ok"), timeoutMs, dummyMessage)).resolves.toBe("ok");
     });
   });
 
