@@ -6,6 +6,8 @@ This package provides support for connecting to Azure-managed Durable Task servi
 
 ## Installation
 
+Version `0.5.0` requires `@microsoft/durabletask-js >=0.5.0` for payload and recovery support.
+
 ```bash
 npm install @microsoft/durabletask-js-azuremanaged @microsoft/durabletask-js
 ```
@@ -85,7 +87,6 @@ Use `builder.channelRecreateFailureThreshold(0)` to disable recovery, or
 ### Large payloads
 
 Both builders support `.useExternalizedPayloads({ store, thresholdBytes?, maxPayloadBytes? })`.
-This release requires core `@microsoft/durabletask-js >=0.4.1`, including its payload types.
 The opt-in setting survives `.connectionString(...)` replacement. Configure the same payload
 storage on every participating client and worker; scheduler and storage credentials are separate.
 See [`@microsoft/durabletask-js-azureblob`](../durabletask-js-azureblob/README.md) for .NET-compatible
