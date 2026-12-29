@@ -2,7 +2,15 @@
 // Licensed under the MIT License.
 
 import { AccessTokenCache } from "../../src/access-token-cache";
-import { TokenCredential, AccessToken, GetTokenOptions } from "@azure/identity";
+import {
+  AccessToken,
+  AggregateAuthenticationError,
+  AuthenticationError,
+  AuthenticationRequiredError,
+  CredentialUnavailableError,
+  GetTokenOptions,
+  TokenCredential,
+} from "@azure/identity";
 
 /**
  * Mock TokenCredential that tracks call counts and supports configurable delays.
@@ -170,6 +178,116 @@ describe("AccessTokenCache", () => {
       // Second call should succeed since pendingTokenFetch was cleared
       const token = await cache.getToken();
       expect(token.token).toBe("recovered-token");
+    });
+  });
+
+  describe("proactive refresh failures", () => {
+    const cached = Object.freeze({ token: "cached", expiresOnTimestamp: 100 });
+    const abortError = new DOMException("Cancelled", "AbortError");
+
+    async function primeCache(token: AccessToken = cached, marginMs?: number) {
+      const getToken = jest.fn<Promise<AccessToken | null>, []>().mockResolvedValueOnce(token);
+      const cache = new AccessTokenCache({ getToken }, "scope", marginMs);
+      await cache.getToken();
+      return { cache, getToken };
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 0 });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each([
+      { trigger: "expiry margin", token: cached, now: 99, error: new Error("Service unavailable") },
+      {
+        trigger: "refreshAfterTimestamp",
+        token: { ...cached, refreshAfterTimestamp: 10 },
+        now: 11,
+        error: new AuthenticationError(503, "Service unavailable"),
+      },
+    ])("shares the fallback for $trigger and retries on the next call", async ({ token, now, error }) => {
+      const { cache, getToken } = await primeCache(token, 5);
+      const fresh = { token: "fresh", expiresOnTimestamp: 200 };
+      getToken.mockRejectedValueOnce(error).mockResolvedValueOnce(fresh);
+      jest.setSystemTime(now);
+
+      const results = await Promise.all([cache.getToken(), cache.getToken()]);
+
+      expect(getToken).toHaveBeenCalledTimes(2);
+      expect(results[0]).toBe(token);
+      expect(results[1]).toBe(token);
+      await expect(cache.getToken()).resolves.toBe(fresh);
+      await expect(cache.getToken()).resolves.toBe(fresh);
+      expect(getToken).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not share a fallback with a caller arriving at expiry", async () => {
+      const { cache, getToken } = await primeCache();
+      const failure = new Error("Service unavailable");
+      getToken.mockRejectedValue(failure);
+
+      const first = cache.getToken();
+      await Promise.resolve(); // Let the credential reject before the next caller arrives.
+      jest.setSystemTime(cached.expiresOnTimestamp);
+      const [, atExpiry] = await Promise.allSettled([first, cache.getToken()]);
+      expect(atExpiry).toEqual({ status: "rejected", reason: failure });
+    });
+
+    it("propagates the original error if the token expires during refresh", async () => {
+      const { cache, getToken } = await primeCache();
+      const failure = new Error("Service unavailable");
+      getToken.mockRejectedValueOnce(failure);
+
+      const pending = cache.getToken();
+      jest.setSystemTime(cached.expiresOnTimestamp);
+      await expect(pending).rejects.toBe(failure);
+    });
+
+    it("requires a new token at exact expiry even with a zero margin", async () => {
+      const { cache, getToken } = await primeCache(cached, 0);
+      const failure = new Error("Service unavailable");
+      getToken.mockRejectedValueOnce(failure);
+
+      jest.setSystemTime(cached.expiresOnTimestamp);
+      await expect(cache.getToken()).rejects.toBe(failure);
+    });
+
+    it.each([
+      ["cancellation", abortError],
+      ["wrapped cancellation", new CredentialUnavailableError("Unavailable", { cause: abortError })],
+      ["required sign-in", new AuthenticationRequiredError({ scopes: ["scope"] })],
+      ["chained sign-in", new AggregateAuthenticationError([new AuthenticationRequiredError({ scopes: ["scope"] })])],
+      ["authentication denial", new AuthenticationError(401, "Unauthorized")],
+    ])("does not mask %s on refresh", async (_kind, failure) => {
+      const { cache, getToken } = await primeCache();
+      getToken.mockRejectedValueOnce(failure);
+
+      await expect(cache.getToken()).rejects.toBe(failure);
+    });
+
+    it("still fails when the credential returns null", async () => {
+      const { cache, getToken } = await primeCache();
+      getToken.mockResolvedValueOnce(null);
+
+      await expect(cache.getToken()).rejects.toThrow("Failed to obtain access token from credential");
+    });
+
+    it("does not give a fallback token to a cancelled caller sharing a refresh", async () => {
+      const { cache, getToken } = await primeCache();
+      getToken.mockRejectedValueOnce(new Error("Service unavailable"));
+
+      const controller = new AbortController();
+      const first = cache.getToken();
+      const cancelled = cache.getToken({ abortSignal: controller.signal });
+      controller.abort(new Error("Stopped"));
+
+      await Promise.all([
+        expect(first).resolves.toBe(cached),
+        expect(cancelled).rejects.toBe(controller.signal.reason),
+      ]);
     });
   });
 
