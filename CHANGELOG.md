@@ -32,9 +32,10 @@
 - Align core and test worker timers with Python: three-day segments by default and
   `maximumTimerIntervalMs` override (`null`, zero, or negative disables segmentation).
   Positive fractions round up to milliseconds to match JavaScript Date precision.
-- Add .NET-aligned worker history streaming: hydrate service-selected history before
-  version checks and replay. History errors produce a Failed completion; shutdown
-  cancels without submitting completion.
+- Add worker history streaming before version checks and replay. If metadata acquisition
+  or streaming fails, the worker attempts to abandon the work item for redelivery. A clean
+  stream ending without `ExecutionStarted` in either history or new events still produces
+  a `Failed` completion. Shutdown cancels the read without completing or abandoning the item.
 - Add an optional per-call `AbortSignal` to client start and completion waits.
 - Add `ConcurrencyOptions` to configure the orchestration, activity, and entity concurrency
   hints sent by `TaskHubGrpcWorker` to the backend.

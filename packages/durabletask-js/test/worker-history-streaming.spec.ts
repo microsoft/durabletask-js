@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 import * as grpc from "@grpc/grpc-js";
+import { once } from "events";
+import { Readable } from "node:stream";
 import { Empty } from "google-protobuf/google/protobuf/empty_pb";
 import { Timestamp } from "google-protobuf/google/protobuf/timestamp_pb";
 import * as otel from "@opentelemetry/api";
@@ -147,8 +149,16 @@ describe("Worker history streaming over gRPC", () => {
   }
 
   async function settled(): Promise<void> {
-    await waitFor(() => worker["_pendingWorkItems"].size === 0);
+    await Promise.all(worker["_pendingWorkItems"]);
+    expect(worker["_pendingWorkItems"].size).toBe(0);
     expect(worker["_historyCancellations"].size).toBe(0);
+  }
+
+  async function sendAndSettle(req: pb.OrchestratorRequest, token?: string): Promise<void> {
+    const received = once(worker["_responseStream"]!, "data");
+    send(req, token);
+    await received;
+    await settled();
   }
 
   function expectStreamCleanedUp(): void {
@@ -158,9 +168,18 @@ describe("Worker history streaming over gRPC", () => {
     }
   }
 
-  function expectHistoryFailure(message: string): void {
+  function expectHistoryAbandoned(): void {
+    expect(abandonments.map((request) => request.getCompletiontoken())).toEqual(["history-token"]);
+    expect(responses).toHaveLength(0);
+    expect(abandonmentMetadata[0].get("taskhub")).toEqual(["history-test"]);
+    expect(abandonmentMetadata[0].get("authorization")).toEqual(["test-token"]);
+  }
+
+  function expectIncompleteHistory(): void {
     expect(abandonments).toHaveLength(0);
     expect(responses).toHaveLength(1);
+    expect(responseMetadata[0].get("taskhub")).toEqual(["history-test"]);
+    expect(responseMetadata[0].get("authorization")).toEqual(["test-token"]);
     const response = responses[0];
     expect(response.getInstanceid()).toBe(instanceId);
     expect(response.getCompletiontoken()).toBe("history-token");
@@ -168,7 +187,7 @@ describe("Worker history streaming over gRPC", () => {
     const completed = response.getActionsList()[0].getCompleteorchestration()!;
     expect(completed.getOrchestrationstatus()).toBe(pb.OrchestrationStatus.ORCHESTRATION_STATUS_FAILED);
     expect(completed.getFailuredetails()!.getErrortype()).toBe("Error");
-    expect(completed.getFailuredetails()!.getErrormessage()).toContain(message);
+    expect(completed.getFailuredetails()!.getErrormessage()).toBe("The provided orchestration history was incomplete");
     expect(completed.getFailuredetails()!.getStacktrace()!.getValue()).toBeTruthy();
   }
 
@@ -364,17 +383,15 @@ describe("Worker history streaming over gRPC", () => {
     };
     const execute = jest.spyOn(OrchestrationExecutor.prototype, "execute");
     await start();
-    send(req);
-    await waitFor(() => responses.length > 0 || abandonments.length > 0);
-    await settled();
-    expectHistoryFailure("The provided orchestration history was incomplete");
+    await sendAndSettle(req);
+    expectIncompleteHistory();
     expect(execute).not.toHaveBeenCalled();
     expect(exporter.getFinishedSpans()).toHaveLength(0);
     expectStreamCleanedUp();
   });
 
   it.each([grpc.status.UNAVAILABLE, grpc.status.CANCELLED])(
-    "fails incomplete history on non-shutdown gRPC status %s",
+    "abandons interrupted history without replay on non-shutdown gRPC status %s",
     async (code) => {
       const orchestrator = jest.fn(async function shouldNotExecute() {
         return "incorrect";
@@ -392,19 +409,29 @@ describe("Worker history streaming over gRPC", () => {
       };
       const execute = jest.spyOn(OrchestrationExecutor.prototype, "execute");
       await start();
-      send(request().setPasteventsList(events));
-      await waitFor(() => abandonments.length > 0 || responses.length > 0);
-      await settled();
-      expectHistoryFailure("history transport failed");
+      await sendAndSettle(request().setPasteventsList(events));
+      expectHistoryAbandoned();
       expect(chunksReceived).toBe(1);
       expect(orchestrator).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
-      expect(responseMetadata[0].get("taskhub")).toEqual(["history-test"]);
-      expect(responseMetadata[0].get("authorization")).toEqual(["test-token"]);
       expect(exporter.getFinishedSpans()).toHaveLength(0);
       expectStreamCleanedUp();
     },
   );
+
+  it("abandons a history stream that closes without an end event", async () => {
+    historySpy.mockReturnValueOnce(
+      new Readable({
+        read() {
+          this.destroy();
+        },
+      }),
+    );
+    await start();
+    await sendAndSettle(request());
+    expectHistoryAbandoned();
+    expectStreamCleanedUp();
+  });
 
   it.each([VersionFailureStrategy.Reject, VersionFailureStrategy.Fail])(
     "checks streamed versions before dispatch (strategy=%s)",
@@ -455,6 +482,7 @@ describe("Worker history streaming over gRPC", () => {
     expect(cancelled).toBe(true);
     expect(execute).not.toHaveBeenCalled();
     expect(responses).toHaveLength(0);
+    expect(abandonments).toHaveLength(0);
     expect(worker["_pendingWorkItems"].size).toBe(0);
     expectStreamCleanedUp();
   });
@@ -490,22 +518,41 @@ describe("Worker history streaming over gRPC", () => {
     },
   );
 
-  it("fails on history metadata failure without using inline history", async () => {
+  it("abandons on history metadata failure and uses fresh history on redelivery", async () => {
+    worker.addOrchestrator(async function refreshedHistory(_ctx: OrchestrationContext, input: string) {
+      return input;
+    });
+    const history = (input: string) => [
+      pbh.newOrchestratorStartedEvent(),
+      pbh.newExecutionStartedEvent("refreshedHistory", instanceId, JSON.stringify(input)),
+    ];
+    const req = request().setPasteventsList(history("inline"));
     await start();
     worker["_metadataGenerator"] = jest
-      .fn()
-      .mockRejectedValueOnce(new Error("token refresh failed"))
-      .mockResolvedValue(new grpc.Metadata());
+      .fn(worker["_metadataGenerator"])
+      .mockRejectedValueOnce(new Error("token refresh failed"));
     const execute = jest.spyOn(OrchestrationExecutor.prototype, "execute");
-    send(request());
-    await waitFor(() => responses.length > 0 || abandonments.length > 0);
-    await settled();
+    await sendAndSettle(req);
+    expectHistoryAbandoned();
     expect(historyCalls).toHaveLength(0);
     expect(execute).not.toHaveBeenCalled();
-    expectHistoryFailure("token refresh failed");
+
+    onHistory = (call) => {
+      call.write(chunk(history("streamed")));
+      call.end();
+    };
+    await sendAndSettle(req, "redelivery-token");
+    expect(historyCalls).toHaveLength(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(abandonments).toHaveLength(1);
+    expect(responses).toHaveLength(1);
+    expect(responses[0].getCompletiontoken()).toBe("redelivery-token");
+    const completed = responses[0].getActionsList()[0].getCompleteorchestration()!;
+    expect(completed.getOrchestrationstatus()).toBe(pb.OrchestrationStatus.ORCHESTRATION_STATUS_COMPLETED);
+    expect(completed.getResult()?.getValue()).toBe('"streamed"');
   });
 
-  it.each(["history failure", "orchestration completion", "version failure"])(
+  it.each(["history abandonment", "orchestration completion", "version failure"])(
     "does not submit %s after stop during response metadata",
     async (outcome) => {
       worker.addOrchestrator(async function shutdownHistory() {
@@ -530,10 +577,11 @@ describe("Worker history streaming over gRPC", () => {
         releaseMetadata = resolve;
       });
       const getMetadata = jest.fn(() => metadata);
-      if (outcome === "history failure") getMetadata.mockRejectedValueOnce(new Error("token refresh failed"));
+      if (outcome === "history abandonment") getMetadata.mockRejectedValueOnce(new Error("token refresh failed"));
       else getMetadata.mockResolvedValueOnce(new grpc.Metadata());
       worker["_metadataGenerator"] = getMetadata;
       const complete = jest.spyOn(stubs.TaskHubSidecarServiceClient.prototype, "completeOrchestratorTask");
+      const abandon = jest.spyOn(stubs.TaskHubSidecarServiceClient.prototype, "abandonTaskOrchestratorWorkItem");
       try {
         send(request());
         await waitFor(() => getMetadata.mock.calls.length === 2);
@@ -544,9 +592,10 @@ describe("Worker history streaming over gRPC", () => {
       }
       await settled();
       expect(complete).not.toHaveBeenCalled();
+      expect(abandon).not.toHaveBeenCalled();
       expect(responses).toHaveLength(0);
       expect(abandonments).toHaveLength(0);
-      expect(historyCalls).toHaveLength(outcome === "history failure" ? 0 : 1);
+      expect(historyCalls).toHaveLength(outcome === "history abandonment" ? 0 : 1);
     },
   );
 
