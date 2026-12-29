@@ -48,7 +48,7 @@ extends:
               targetPath: $(System.DefaultWorkingDirectory)/drop
 
           steps:
-          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@9
+          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@15
             displayName: 'ESRP Release @microsoft/durabletask-js'
             inputs:
               connectedservicename: 'dtfx-internal-esrp-prod'
@@ -83,7 +83,7 @@ extends:
               targetPath: $(System.DefaultWorkingDirectory)/drop
 
           steps:
-          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@9
+          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@15
             displayName: 'ESRP Release @microsoft/durabletask-js-azuremanaged'
             inputs:
               connectedservicename: 'dtfx-internal-esrp-prod'
@@ -118,7 +118,7 @@ extends:
               targetPath: $(System.DefaultWorkingDirectory)/drop
 
           steps:
-          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@9
+          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@15
             displayName: 'ESRP Release @microsoft/durabletask-js-azureblob'
             inputs:
               connectedservicename: 'dtfx-internal-esrp-prod'
@@ -153,7 +153,7 @@ extends:
               targetPath: $(System.DefaultWorkingDirectory)/drop
 
           steps:
-          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@9
+          - task: SFP.release-tasks.custom-build-release-task.EsrpRelease@15
             displayName: 'ESRP Release durable-functions'
             inputs:
               connectedservicename: 'dtfx-internal-esrp-prod'
