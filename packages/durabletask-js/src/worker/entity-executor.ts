@@ -377,11 +377,6 @@ export class TaskEntityShim {
       const output = await Promise.resolve(this.entity.run(this.operationShim));
       const endTime = new Date();
 
-      // Commit state and actions on success
-      // State was already committed before execution, commit again to capture changes
-      this.stateShim.commit();
-      this.contextShim.commit();
-
       // Create success result
       const success = new pb.OperationResultSuccess();
       if (output !== undefined && output !== null) {
@@ -393,6 +388,10 @@ export class TaskEntityShim {
       success.setEndtimeutc(this.dateToTimestamp(endTime));
 
       result.setSuccess(success);
+
+      // Serializing the result can throw, so keep both rollback checkpoints until it succeeds.
+      this.stateShim.commit();
+      this.contextShim.commit();
     } catch (error) {
       const endTime = new Date();
 

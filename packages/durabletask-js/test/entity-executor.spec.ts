@@ -252,6 +252,35 @@ describe("TaskEntityShim", () => {
       expect(JSON.parse(result.getResultsList()[1].getSuccess()!.getResult()!.getValue())).toBe(10);
     });
 
+    it("should roll back state and actions when result serialization fails", async () => {
+      class SignalingCounter extends CounterEntity {
+        increment(signal: string): number | bigint {
+          const count = this.add(1);
+          this.context?.signalEntity(new EntityInstanceId("other", "key"), signal);
+          return signal === "badResult" ? BigInt(count) : count;
+        }
+      }
+
+      const shim = new TaskEntityShim(new SignalingCounter(), entityId);
+      const request = createBatchRequest(entityId.toString(), [
+        { name: "increment", input: "before" },
+        { name: "increment", input: "badResult" },
+        { name: "increment", input: "after" },
+      ]);
+
+      const result = await shim.executeAsync(request);
+
+      const [before, failed, after] = result.getResultsList();
+      expect(before.getSuccess()?.getResult()?.getValue()).toBe("1");
+      expect(failed.getFailure()?.getFailuredetails()?.getErrortype()).toBe("TypeError");
+      expect(after.getSuccess()?.getResult()?.getValue()).toBe("2");
+      expect(JSON.parse(result.getEntitystate()!.getValue())).toEqual({ count: 2 });
+      expect(result.getActionsList().map((action) => action.getSendsignal()?.getName())).toEqual([
+        "before",
+        "after",
+      ]);
+    });
+
     it("should rollback actions on exception", async () => {
       // Create entity that signals then throws
       class SignalThenFailEntity extends TaskEntity<{ count: number }> {
