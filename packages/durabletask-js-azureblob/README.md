@@ -7,9 +7,8 @@ match [durabletask-dotnet at `91739687`](https://github.com/microsoft/durabletas
 
 ## Configure clients and workers
 
-Requires `@microsoft/durabletask-js >=0.4.1`, the first core source version with
-`PayloadStore` and the payload transport APIs. Published core `0.4.0` is incompatible;
-npm rejects that peer pairing. Publish the payload-capable core release before this extension.
+Requires `@microsoft/durabletask-js >=0.5.0` for `PayloadStore` and the payload
+transport APIs. Published core `0.4.0` is incompatible; npm rejects that peer pairing.
 
 ```sh
 npm install @microsoft/durabletask-js @microsoft/durabletask-js-azureblob
@@ -301,5 +300,4 @@ It also type-checks the packed public declarations with `lib: ES2020`, strict ch
 `skipLibCheck: false`, without inheriting the ambient ES2022 `ErrorOptions` type.
 All temporary consumer installations are removed afterward.
 
-Merge all six review phases before preparing any package release. The complete core `0.4.1`
-must be published before the dependent extensions; no partial feature phase is a release.
+Publish and verify core `0.5.0` before publishing this extension.
