@@ -249,9 +249,10 @@ describe("Functions invocation correlation over real gRPC", () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  afterAll(async () => {
+  afterAll(() => {
     try {
-      await Promise.all([...clients].map((client) => client.stop()));
+      // The suite owns the shared channels, not the individual invocations.
+      for (const client of clients) client["_stub"].close();
     } finally {
       server.forceShutdown();
     }
@@ -327,7 +328,7 @@ describe("Functions invocation correlation over real gRPC", () => {
     expectMetadata(INVOCATION_B);
   });
 
-  it("isolates overlapping invocations and unscoped calls on the same cached channel", async () => {
+  it("isolates overlapping invocations and unscoped calls even when one invocation calls stop()", async () => {
     const contextA = createContext(INVOCATION_A);
     const contextB = createContext(INVOCATION_B);
     const client = getClient(contextA);
@@ -347,11 +348,14 @@ describe("Functions invocation correlation over real gRPC", () => {
     try {
       await Promise.race([ready, first]);
       await invoke(contextB, async () => {
-        expect(getClient(contextB)).toBe(client);
-        await client.raiseEvent(INSTANCE_ID, "b-before");
+        const second = getClient(contextB);
+        expect(second).toBe(client);
+        await second.raiseEvent(INSTANCE_ID, "b-before");
         await Promise.resolve();
-        await client.raiseEvent(INSTANCE_ID, "b-after");
+        await second.raiseEvent(INSTANCE_ID, "b-after");
+        await second.stop();
       });
+      expect(getClient(contextA)).toBe(client);
       await client.raiseEvent(INSTANCE_ID, "outside");
     } finally {
       releaseFirst();
@@ -366,6 +370,7 @@ describe("Functions invocation correlation over real gRPC", () => {
       [INVOCATION_A],
     ]);
     expect(new Set(received.map((call) => call.peer)).size).toBe(1);
+    expect(azFuncApp.hook.preInvocation).toHaveBeenCalledTimes(1);
   });
 
   it("uses the current invocation for sequential cached clients and the orchestrationClient binding alias", async () => {
@@ -454,24 +459,5 @@ describe("Functions invocation correlation over real gRPC", () => {
     expect(received[0].metadata.get(INVOCATION_HEADER)).toEqual([]);
     expect(received[0].metadata.get("taskhub")).toEqual([]);
     expect(received[0].metadata.get("x-user-agent")).toEqual([]);
-  });
-
-  it("closes and evicts a cached channel without retaining its originating invocation", async () => {
-    const first = getClient(createContext(INVOCATION_A));
-    const channel = first["_stub"].getChannel();
-    await invoke(createContext(INVOCATION_A), () => first.raiseEvent(INSTANCE_ID, "first"));
-    await first.stop();
-    clients.delete(first);
-    expect(channel.getConnectivityState(false)).toBe(grpc.connectivityState.SHUTDOWN);
-
-    const contextB = createContext(INVOCATION_B);
-    const second = getClient(contextB);
-    expect(second).not.toBe(first);
-    expect(second["_stub"].getChannel()).not.toBe(channel);
-    await invoke(contextB, () => second.raiseEvent(INSTANCE_ID, "replacement"));
-    await second.raiseEvent(INSTANCE_ID, "outside");
-
-    expect(received.map((call) => call.metadata.get(INVOCATION_HEADER))).toEqual([[INVOCATION_A], [INVOCATION_B], []]);
-    expect(azFuncApp.hook.preInvocation).toHaveBeenCalledTimes(1);
   });
 });

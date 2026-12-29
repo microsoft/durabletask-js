@@ -380,6 +380,13 @@ df.app.client.http("startHello", {
 });
 ```
 
+**Client lifetime:** `df.getClient(context)` and `df.app.client.*` share one host-managed client
+and gRPC channel per cacheable binding configuration in a worker. You don't need to call `stop()`
+after each invocation. On a shared client, `stop()` does nothing, so other invocations can keep
+using the channel. If you construct a client with `new df.DurableFunctionsClient(...)` or the
+binding cannot be serialized for caching, you own the client and should `await client.stop()`
+when finished.
+
 ### v3-compatible client methods
 
 `DurableFunctionsClient` keeps the classic Durable Functions v3 method names as thin aliases over the
