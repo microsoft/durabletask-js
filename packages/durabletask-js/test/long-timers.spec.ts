@@ -207,6 +207,59 @@ describe("backend-aware durable timers", () => {
     expectTimer(await execute(worker, [], startEvents()), 2, 3);
   });
 
+  it("times out only the selected event wait and lets the generator catch cancellation", async () => {
+    const worker = workerFor(async function* (ctx) {
+      const older = ctx.waitForExternalEvent("Approval");
+      const timed = ctx.waitForExternalEvent("approval", (4 * DAY) / 1000);
+      try {
+        yield timed;
+        return "unexpected delivery";
+      } catch (error) {
+        if (!(error instanceof TaskCancelledError)) throw error;
+        const approval: string = yield older;
+        return [timed.isCanceled, timed.isFailed, approval];
+      }
+    });
+    const history = startEvents();
+    expectTimer(await execute(worker, [], history), 1, 3);
+    history.push(ph.newTimerCreatedEvent(1, atDay(3)));
+    const segment = [ph.newOrchestratorStartedEvent(atDay(3)), ph.newTimerFiredEvent(1, atDay(3))];
+    expectTimer(await execute(worker, history, segment), 2, 4);
+    history.push(...segment, ph.newTimerCreatedEvent(2, atDay(4)));
+    const fired = ph.newTimerFiredEvent(2, atDay(4));
+    expect(await execute(worker, history, [fired])).toEqual([]);
+    expectCompleted(
+      await execute(worker, [...history, fired], [ph.newEventRaisedEvent("APPROVAL", '"first"')]),
+      [true, false, "first"],
+    );
+  });
+
+  it("canceling a timed wait before dispatch leaves an independent timer intact", async () => {
+    const worker = workerFor(async function* (ctx) {
+      const timed = ctx.waitForExternalEvent("Approval", atDay(1));
+      const sibling = ctx.createTimer(atDay(2));
+      timed.cancel?.();
+      yield sibling;
+    });
+    expectTimer(await execute(worker, [], startEvents()), 2, 2);
+  });
+
+  it("cancels the event timeout's current segment on delivery and ignores a late firing", async () => {
+    const worker = workerFor(async function* (ctx) {
+      const approval = ctx.waitForExternalEvent("approval", atDay(10));
+      yield approval;
+      yield ctx.waitForExternalEvent("finish");
+      return [approval.cancel?.(), approval.getResult()];
+    });
+    const history = [...startEvents(), ph.newTimerCreatedEvent(1, atDay(3)), ph.newTimerFiredEvent(1, atDay(3))];
+    const approved = ph.newEventRaisedEvent("approval", '"first"');
+    expect(await execute(worker, history, [approved])).toEqual([]);
+    history.push(ph.newTimerCreatedEvent(2, atDay(6)), approved);
+    const late = ph.newTimerFiredEvent(2, atDay(6));
+    expect(await execute(worker, history, [late])).toEqual([]);
+    expectCompleted(await execute(worker, [...history, late], [ph.newEventRaisedEvent("finish")]), [false, "first"]);
+  });
+
   it.each(["activity", "event"])("cancels the current segment when %s wins and ignores late firing", async (kind) => {
     const worker = workerFor(async function* (ctx): ReturnType<TOrchestrator> {
       const timer = ctx.createTimer(atDay(30));

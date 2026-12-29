@@ -12,6 +12,19 @@ import { TimerTask } from "../timer-task";
 import { OrchestrationEntityFeature } from "../../entities/orchestration-entity-feature";
 import { compareVersions } from "../../utils/versioning.util";
 
+/** An external event wait. Custom contexts that return a plain Task need not support cancellation. */
+export interface ExternalEventTask<T> extends Task<T> {
+  /** Whether this wait was canceled explicitly or by its timeout. */
+  readonly isCanceled?: boolean;
+
+  /**
+   * Returns true if this wait was pending and is now canceled, false if already complete.
+   * A canceled wait is complete but not failed. Yielding it or reading its result
+   * throws TaskCancelledError. Other waits for the same name are unaffected.
+   */
+  cancel?(): boolean;
+}
+
 export abstract class OrchestrationContext {
   /**
    * Gets the logical name used to schedule the current orchestration.
@@ -174,12 +187,19 @@ export abstract class OrchestrationContext {
   ): Task<TOutput>;
 
   /**
-   * Wait for the earliest unconsumed event matching the given name, ignoring case.
+   * Wait for an external event, ignoring case. Buffered messages are delivered oldest
+   * first. If several waits are pending for the same name, the newest receives the next event.
    *
-   * @param name The name of the event to wait for
-   * @returns {Task} A Durable Task that completes when the event is received
+   * `whenAny` leaves losing waits active. Reuse or explicitly cancel a wait you no
+   * longer need. SDK contexts support cancellation and timeouts; custom contexts
+   * implementing only the one-argument method may not.
+   *
+   * @param name The name of the event to wait for.
+   * @param timeout Optional number of seconds or deadline, as for `createTimer`.
+   * If the durable timer fires first, yielding the wait throws TaskCancelledError.
+   * @returns The task that receives the event payload.
    */
-  abstract waitForExternalEvent(name: string): Task<any>;
+  abstract waitForExternalEvent(name: string, timeout?: number | Date): ExternalEventTask<any>;
 
   /**
    * Continue the orchestration execution as a new instance

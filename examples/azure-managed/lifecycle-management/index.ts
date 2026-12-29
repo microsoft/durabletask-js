@@ -43,7 +43,7 @@ const doWork = async (_ctx: ActivityContext, label: string): Promise<string> => 
 const longRunning: TOrchestrator = async function* (ctx: OrchestrationContext): any {
   yield ctx.callActivity(doWork, "step-1");
   // Wait for an event that may never come — keeps orchestration alive
-  const signal: string = yield ctx.waitForExternalEvent<string>("proceed");
+  const signal: string = yield ctx.waitForExternalEvent("proceed");
   yield ctx.callActivity(doWork, `step-2-${signal}`);
   return "Completed normally";
 };

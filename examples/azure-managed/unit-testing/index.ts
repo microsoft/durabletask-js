@@ -70,7 +70,7 @@ const timerOrchestrator: TOrchestrator = async function* (ctx: OrchestrationCont
 
 /** External event: waits for an event, returns its data. */
 const eventOrchestrator: TOrchestrator = async function* (ctx: OrchestrationContext): any {
-  const data: string = yield ctx.waitForExternalEvent<string>("myEvent");
+  const data: string = yield ctx.waitForExternalEvent("myEvent");
   return `Received: ${data}`;
 };
 

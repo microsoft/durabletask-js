@@ -1,13 +1,23 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
+import { ExternalEventWait } from "./cancellable-task";
 import { CompositeTask } from "./composite-task";
+import { TaskCancelledError } from "./exception/task-cancelled-error";
 import { Task } from "./task";
+
+/** Event cancellation travels through groups and yields. Timer and custom task result errors still throw. */
+export function hasEventCancellation(task: Task<unknown>): boolean {
+  return (task instanceof ExternalEventWait || task instanceof WhenAllTask) && task.isCanceled;
+}
 
 /**
  * A task that completes when all of its child tasks complete
  */
 export class WhenAllTask<T> extends CompositeTask<T[]> {
+  // super() can already have observed a canceled child. Don't initialize over it.
+  declare private _isCanceled?: boolean;
+
   constructor(tasks: Task<T>[]) {
     super(tasks);
 
@@ -28,7 +38,15 @@ export class WhenAllTask<T> extends CompositeTask<T[]> {
     return this._tasks.length - this._completedTasks;
   }
 
+  /** True after all children finish if an event wait was canceled and no child failed. */
+  get isCanceled(): boolean {
+    return this._isCanceled === true;
+  }
+
   override getResult(): T[] {
+    if (this.isCanceled) {
+      throw new TaskCancelledError();
+    }
     const result = super.getResult();
     // A child result read can throw after completion is set but before the array is assigned.
     if (result === undefined) {
@@ -68,6 +86,10 @@ export class WhenAllTask<T> extends CompositeTask<T[]> {
           failures,
           `${failures.length} of ${this._tasks.length} tasks in the whenAll failed: ${inlined}`,
         );
+      } else if (this._tasks.some(hasEventCancellation)) {
+        // Reading a canceled result here would throw in a sibling's completion callback
+        // and strand any other groups waiting for this one.
+        this._isCanceled = true;
       } else {
         this._result = this._tasks.map((child) => child.getResult());
       }

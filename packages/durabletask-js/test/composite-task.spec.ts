@@ -179,6 +179,49 @@ describe("Composite task dependencies", () => {
     expect(race.getResult()).toBe(timer);
   });
 
+  it("notifies all parents when a shared external event wait is explicitly canceled", () => {
+    const ctx = new RuntimeOrchestrationContext("shared-wait");
+    const approval = ctx.waitForExternalEvent<string>("Approval");
+    const all = whenAll([approval, approval]);
+    const outer = whenAny([all]);
+    const race = whenAny([approval]);
+
+    expect(approval.result).toBeUndefined();
+    expect(approval.cancel()).toBe(true);
+    expect(approval.isComplete).toBe(true);
+    expect(approval.isCanceled).toBe(true);
+    expect(approval.isFailed).toBe(false);
+    expect(approval.cancel()).toBe(false);
+    expect(() => approval.result).toThrow(TaskCancelledError);
+    expect(() => approval.getResult()).toThrow(TaskCancelledError);
+    expect(all.pendingTasks()).toBe(0);
+    expect(all.isFailed).toBe(false);
+    expect(() => all.getResult()).toThrow(TaskCancelledError);
+    expect(outer.getResult()).toBe(all);
+    expect(race.getResult()).toBe(approval);
+    const preCanceled = whenAll([whenAll([approval])]);
+    expect(preCanceled.isCanceled).toBe(true);
+    expect(() => preCanceled.getResult()).toThrow(TaskCancelledError);
+  });
+
+  it("waits for every sibling and gives real failures precedence over event cancellation", () => {
+    const wait = new RuntimeOrchestrationContext("shared-wait").waitForExternalEvent<string>("Approval");
+    const first = new CompletableTask<string>();
+    const last = new CompletableTask<string>();
+    const all = whenAll([first, wait, last]);
+    const observer = whenAny([all]);
+
+    last.fail("last");
+    wait.cancel();
+    expect(all.isComplete).toBe(false);
+    expect(observer.isComplete).toBe(false);
+    first.fail("first");
+
+    expect(observer.getResult()).toBe(all);
+    expect(all.getException()).toBeInstanceOf(AggregateError);
+    expect(all.getException()).toMatchObject({ errors: [first.getException(), last.getException()] });
+  });
+
   it.each(["policy", "handler"] as const)("notifies shared %s retry dependents on success and exhaustion", (kind) => {
     const makeTask = () =>
       kind === "policy"

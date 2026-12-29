@@ -28,6 +28,35 @@ describe("Continue-as-new event order", () => {
     newExecutionStartedEvent("Flow", instanceId, input),
   ];
 
+  it("keeps early payloads FIFO and carries the rest in arrival order after cancellation", async () => {
+    const registry = new Registry();
+    registry.addNamedOrchestrator("Flow", async function* (ctx) {
+      const abandoned = ctx.waitForExternalEvent("a", 30);
+      abandoned.cancel?.();
+      yield ctx.waitForExternalEvent("ready");
+      const first = ctx.waitForExternalEvent("A", 30);
+      const second = ctx.waitForExternalEvent("a", 30);
+      ctx.continueAsNew([first.cancel?.(), first.getResult(), second.getResult()], true);
+    });
+    const history = [
+      ...start(),
+      newEventRaisedEvent("A", "false"),
+      newEventRaisedEvent("B", "1"),
+      newEventRaisedEvent("a", "0"),
+      newEventRaisedEvent("A", "2"),
+      newEventRaisedEvent("b", "3"),
+    ];
+    const { actions } = await new OrchestrationExecutor(registry, new NoOpLogger()).execute(instanceId, history, [
+      newEventRaisedEvent("ready"),
+    ]);
+
+    expect(actions).toHaveLength(1);
+    const next = actions[0].getCompleteorchestration()!;
+    expect(next.getResult()?.getValue()).toBe("[false,false,0]");
+    const carried = next.getCarryovereventsList().map((event) => event.getEventraised()?.getInput()?.getValue());
+    expect(carried).toEqual(["1", "2", "3"]);
+  });
+
   it("delivers B1 before A2 when the next execution waits for A1 and then races A and B", async () => {
     const registry = new Registry();
     registry.addNamedOrchestrator("Flow", async function* (ctx, iteration) {

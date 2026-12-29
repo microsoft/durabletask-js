@@ -79,7 +79,7 @@ when already terminal. It removes the current segment, marks the timer canceled 
 (`isCanceled`, `isComplete`, `isCompleted`), and notifies its parent; cancellation is not failure.
 `timer.getResult()` and `timer.result` throw `TaskCancelledError` after cancellation. For timers,
 `result` now aliases `getResult()` even while pending or failed. A canceled timer can win `whenAny`;
-inspect `isCanceled` before reading its result. `whenAll` counts cancellation as terminal and
+inspect `isCanceled` before reading its result. `whenAll` counts timer cancellation as terminal and
 propagates the error when collecting final child results, which can throw from `cancel()` or
 a sibling's completion callback. Do not yield a canceled timer expecting success.
 If that callback throws, do not catch it and reuse the `whenAll` group or its parents:
@@ -381,10 +381,12 @@ const purchaseOrderWorkflow: TOrchestrator = async function* (ctx: Orchestration
   const timeoutEvent = ctx.createTimer(24 * 60 * 60);
   const winner = yield whenAny([approvalEvent, timeoutEvent]);
 
-  if (winner == timeoutEvent) {
+  if (winner === timeoutEvent) {
+    approvalEvent.cancel?.();
     return "Cancelled";
   }
 
+  timeoutEvent.cancel();
   yield ctx.callActivity(placeOrder, order);
   const approvalDetails = approvalEvent.getResult();
   return `Approved by ${approvalDetails.approver}`;
@@ -392,6 +394,45 @@ const purchaseOrderWorkflow: TOrchestrator = async function* (ctx: Orchestration
 ```
 
 You can find the full sample at [examples/hello-world/human_interaction.ts](./examples/hello-world/human_interaction.ts).
+
+`whenAny` doesn't cancel losing tasks. If a reminder timer wins, **reuse the same approval
+wait or cancel it before sending the reminder**. Otherwise an approval that arrives while
+`SendReminder` runs can complete the abandoned wait before the next one exists.
+
+For a timeout, pass seconds or a `Date` to `waitForExternalEvent`, just like `createTimer`.
+The SDK cancels the private durable timer when the event arrives. If the timer fires first,
+the SDK cancels only that wait. An approval arriving during `SendReminder` is then buffered
+for the next iteration unless another wait is active.
+
+```typescript
+import { TaskCancelledError, type TOrchestrator } from "@microsoft/durabletask-js";
+
+const remindUntilApproved: TOrchestrator = async function* (ctx, orderId: string) {
+  for (;;) {
+    try {
+      const approver: string = yield ctx.waitForExternalEvent("Approval", 24 * 60 * 60);
+      return approver;
+    } catch (error) {
+      if (!(error instanceof TaskCancelledError)) throw error;
+    }
+    yield ctx.callActivity("SendReminder", orderId);
+  }
+};
+```
+
+Calling `approvalEvent.cancel()` stops that wait, not the orchestration or the sender. It
+returns `true` only for a pending wait and cannot undo a delivery. A canceled wait is complete
+but not failed. Yielding it or reading its result throws `TaskCancelledError`. `whenAll`
+waits for every child, then propagates event cancellation unless a child failed, in which
+case it aggregates the failures. Custom contexts that return plain tasks may not support
+cancellation or timeouts; reuse one wait outside the loop in that case.
+
+**Upgrade:** Each event goes to one wait. With multiple pending waits for the same
+case-insensitive name, the **newest** now receives the next event, matching .NET. Older
+waits stay active. Buffered messages are still consumed oldest first. Earlier workers
+chose the oldest pending wait, so replaying affected histories can change which branch
+runs and break replay. Don't mix worker versions: drain affected instances first or
+isolate old and new workers by orchestration version or task hub.
 
 ### Versioned registration and dispatch
 
@@ -505,7 +546,7 @@ execution in **arrival order across all event names**. Arrival order means the o
 the worker receives events in history, not the time senders raised them. This includes events
 delivered later in the same work item, even if the previous execution left a listener waiting
 for them. Payload values are preserved. `waitForExternalEvent()` still matches names
-case-insensitively and consumes the oldest match. Consumed events never carry over; `false`
+case-insensitively and consumes the oldest buffered match. Consumed events never carry over; `false`
 discards all unconsumed events.
 
 **Upgrade:** Earlier workers grouped events by name, so `A1, B1, A2` could become `A1, A2, B1`.
