@@ -2,15 +2,9 @@
 
 ### New
 
-### Fixes
-
-## v0.5.0 (2026-12-28)
-
-### New
-
 - Add `.useExternalizedPayloads()` to client and worker builders, preserving payload settings
   across connection-option replacement and enabling transparent payload storage and reserved
-  auto-purge tasks in the core SDK. Require core `>=0.5.0` for payload and recovery support.
+  auto-purge tasks in the core SDK. Require core `>=0.4.1` for the new public payload types.
 - Support the `ResourceId` token audience URI in connection strings and an optional final `resourceId`
   argument in the client/worker factory functions, alongside existing builder/options setters.
   Trim surrounding whitespace and trailing slashes, remove one case-insensitive `/.default` suffix,
@@ -49,23 +43,6 @@
   native DTS timers. Functions connected to DTS still inherits the core three-day default.
 - Select TLS from the Azure-managed endpoint scheme independently of authentication, and require explicit opt-in
   before sending token credentials over an insecure endpoint.
-
-### Changes
-
-- Recover gRPC client channels after consecutive transport failures ([#411](https://github.com/microsoft/durabletask-js/pull/411))
-- fix(deps): address Dependabot alerts in the SDK and Functions test app ([#406](https://github.com/microsoft/durabletask-js/pull/406))
-- Reconnect the AzureManaged worker stream after unconfirmed abandonment ([#402](https://github.com/microsoft/durabletask-js/pull/402))
-- feat: [6/6] document package and validate large payload usage ([#393](https://github.com/microsoft/durabletask-js/pull/393))
-- feat: [5/6] add reserved payload cleanup worker tasks ([#392](https://github.com/microsoft/durabletask-js/pull/392))
-- build(deps): bump @grpc/grpc-js ([#380](https://github.com/microsoft/durabletask-js/pull/380))
-- feat: [2/6] integrate payloads with clients workers and history ([#389](https://github.com/microsoft/durabletask-js/pull/389))
-- fix: validate explicit worker filters at startup ([#379](https://github.com/microsoft/durabletask-js/pull/379))
-- Add configurable Azure Managed token audiences and credential authority ([#374](https://github.com/microsoft/durabletask-js/pull/374))
-- feat: add versioned task registration and dispatch ([#368](https://github.com/microsoft/durabletask-js/pull/368))
-- fix: align long durable timers and cancellation with Python ([#366](https://github.com/microsoft/durabletask-js/pull/366))
-- fix(azuremanaged): select TLS from endpoint scheme ([#360](https://github.com/microsoft/durabletask-js/pull/360))
-- fix: reconnect silent worker streams ([#357](https://github.com/microsoft/durabletask-js/pull/357))
-- fix(release): give Azure Managed its own changelog ([#344](https://github.com/microsoft/durabletask-js/pull/344))
 
 ## v0.4.0 (2026-07-31)
 
