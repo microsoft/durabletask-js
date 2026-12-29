@@ -82,7 +82,10 @@ export function toOrchestrationRuntimeStatus(status: OrchestrationStatus): Orche
   }
 }
 
-/** Maps a classic v3 {@link OrchestrationRuntimeStatus} back to the core {@link OrchestrationStatus}. */
+/**
+ * Maps a classic v3 {@link OrchestrationRuntimeStatus} back to the core {@link OrchestrationStatus}.
+ * @throws {TypeError} If `status` is not an exact, case-sensitive {@link OrchestrationRuntimeStatus} value.
+ */
 export function fromOrchestrationRuntimeStatus(status: OrchestrationRuntimeStatus): OrchestrationStatus {
   switch (status) {
     case OrchestrationRuntimeStatus.Running:
@@ -100,9 +103,9 @@ export function fromOrchestrationRuntimeStatus(status: OrchestrationRuntimeStatu
     case OrchestrationRuntimeStatus.Suspended:
       return OrchestrationStatus.SUSPENDED;
     case OrchestrationRuntimeStatus.Pending:
-    default:
       return OrchestrationStatus.PENDING;
   }
+  throw new TypeError(`Invalid orchestration runtime status: '${String(status)}'.`);
 }
 
 /**

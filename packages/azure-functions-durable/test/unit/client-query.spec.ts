@@ -108,6 +108,37 @@ describe("DurableFunctionsClient query methods", () => {
     }
   });
 
+  it("purgeInstanceHistoryBy rejects a mistyped status instead of targeting Pending", async () => {
+    const client = new DurableFunctionsClient(CLIENT_CONFIG);
+    try {
+      const purge = jest.spyOn(client, "purgeOrchestration").mockResolvedValue(undefined);
+      const typo = "completed" as OrchestrationRuntimeStatus;
+
+      await expect(client.purgeInstanceHistoryBy({ runtimeStatus: [typo] })).rejects.toThrow(TypeError);
+      expect(purge).not.toHaveBeenCalled();
+
+      await client.purgeInstanceHistoryBy({ runtimeStatus: [OrchestrationRuntimeStatus.Pending] });
+      expect(purge).toHaveBeenCalledWith(expect.objectContaining({ runtimeStatusList: [OrchestrationStatus.PENDING] }));
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it("getStatusBy rejects the entire filter before querying if any runtime status is invalid", async () => {
+    const client = new DurableFunctionsClient(CLIENT_CONFIG);
+    try {
+      const query = jest.spyOn(client, "getAllInstances").mockImplementation(() => {
+        throw new Error("Unexpected status query");
+      });
+      const runtimeStatus = [OrchestrationRuntimeStatus.Running, "completed" as OrchestrationRuntimeStatus];
+
+      await expect(client.getStatusBy({ runtimeStatus })).rejects.toThrow(TypeError);
+      expect(query).not.toHaveBeenCalled();
+    } finally {
+      await client.stop();
+    }
+  });
+
   it("startNew forwards to scheduleNewOrchestration with input and instanceId", async () => {
     const client = new DurableFunctionsClient(CLIENT_CONFIG);
     try {
