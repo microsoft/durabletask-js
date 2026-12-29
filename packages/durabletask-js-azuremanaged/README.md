@@ -53,6 +53,16 @@ const worker = createAzureManagedWorkerBuilder("https://myservice.durabletask.io
 await worker.start();
 ```
 
+### gRPC retries
+
+By default, clients and workers allow up to 5 attempts on `UNAVAILABLE`: the initial call
+and up to 4 retries. On `DurableTaskAzureManagedClientBuilder`, `maxRetries` counts only
+retries after the initial call. Use `.retryOptions({ maxRetries: 0 })` to omit the retry
+policy. This does not disable gRPC's transparent retries.
+
+`@grpc/grpc-js` also caps total attempts at 5 by default. To allow 6 retries (7 total attempts),
+set both `.retryOptions({ maxRetries: 6 })` and `.grpcChannelOptions({ "grpc-node.retry_max_attempts_limit": 7 })`.
+
 ### Rolling out worker stream recovery
 
 Upgrade core first, then AzureManaged. An older builder still works with the new core but

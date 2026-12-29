@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 import { status as GrpcStatus } from "@grpc/grpc-js";
+import { DurableTaskAzureManagedClientBuilder } from "../../src/client-builder";
 import {
   createServiceConfig,
   DEFAULT_SERVICE_CONFIG,
@@ -28,7 +29,7 @@ describe("retry-policy", () => {
       const config = JSON.parse(DEFAULT_SERVICE_CONFIG);
       const retryPolicy = config.methodConfig[0].retryPolicy;
 
-      expect(retryPolicy.maxAttempts).toBe(DEFAULT_MAX_ATTEMPTS);
+      expect(retryPolicy.maxAttempts).toBe(5);
       expect(retryPolicy.initialBackoff).toBe(`${DEFAULT_INITIAL_BACKOFF_MS / 1000}s`);
       expect(retryPolicy.maxBackoff).toBe(`${DEFAULT_MAX_BACKOFF_MS / 1000}s`);
       expect(retryPolicy.backoffMultiplier).toBe(DEFAULT_BACKOFF_MULTIPLIER);
@@ -64,11 +65,25 @@ describe("retry-policy", () => {
         expect(config.methodConfig[0].retryPolicy.maxAttempts).toBe(4);
       });
 
-      it("should produce maxAttempts: 1 when maxRetries is 0 (no retries, just the initial call)", () => {
+      it("should keep the all-methods config without a retry policy when maxRetries is 0", () => {
         const config = JSON.parse(createServiceConfig({ maxRetries: 0 }));
-        // maxRetries: 0 means 0 retries + 1 initial = 1 total attempt
-        expect(config.methodConfig[0].retryPolicy.maxAttempts).toBe(1);
+        expect(config.methodConfig).toEqual([{ name: [{ service: "" }] }]);
       });
+
+      it("should build a gRPC client when maxRetries is 0", () => {
+        const builder = new DurableTaskAzureManagedClientBuilder()
+          .endpoint("http://127.0.0.1:8080", "test-hub")
+          .retryOptions({ maxRetries: 0 });
+
+        expect(() => builder.build()["_stub"].close()).not.toThrow();
+      });
+
+      it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+        "should reject invalid maxRetries: %s",
+        (maxRetries) => {
+          expect(() => createServiceConfig({ maxRetries })).toThrow(RangeError);
+        },
+      );
 
       it("should produce maxAttempts: 2 when maxRetries is 1", () => {
         const config = JSON.parse(createServiceConfig({ maxRetries: 1 }));
