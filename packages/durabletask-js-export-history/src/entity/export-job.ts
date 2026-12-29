@@ -32,6 +32,12 @@ export interface ExportJobRunRequest {
    * The number of processing cycles already completed (for ContinueAsNew tracking).
    */
   readonly processedCycles: number;
+
+  /**
+   * Enables completion-time windows and updated pagination. Older inputs omit this
+   * flag so replay keeps the original sequence of actions until continue-as-new.
+   */
+  readonly useCompletionTimeWindows?: boolean;
 }
 
 /**
@@ -213,6 +219,7 @@ export class ExportJob extends TaskEntity<ExportJobState> {
       const runRequest: ExportJobRunRequest = {
         jobEntityId: this.context!.id.toString(),
         processedCycles: 0,
+        useCompletionTimeWindows: true,
       };
 
       this.context!.scheduleNewOrchestration(

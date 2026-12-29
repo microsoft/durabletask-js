@@ -15,7 +15,7 @@ export interface ListTerminalInstancesRequest {
   readonly completedTimeFrom: Date;
 
   /**
-   * The latest completed time to include.
+   * The completion-time cutoff passed to the provider (exclusive on Azure Durable Task Scheduler).
    */
   readonly completedTimeTo?: Date;
 
