@@ -1,11 +1,5 @@
 ## Upcoming
 
-### New
-
-### Fixes
-
-## v0.5.0 (2026-12-28)
-
 ### Fixes
 
 - Classify malformed percent/UTF-8 encodings in v2 token paths as `InvalidPayloadTokenError`
@@ -36,17 +30,9 @@
   endpoints. Preserve default container scope, v2 writes, v1/v2 reads, and conditional deletion.
   Additional-account configuration requires `accountUri` and `TokenCredential`; connection-string
   key/SAS authentication remains limited to the configured account.
-- Require core SDK `>=0.5.0` for `PayloadStore` and the payload transport APIs.
+- Require core SDK `>=0.4.1`, excluding published `0.4.0`, which does not export the payload APIs.
 - Add opt-in Azure Blob payload storage, interoperable with durabletask-dotnet
   `91739687ff647699079cdadd627daa00562982b7`: UTF-8/gzip blobs, credential-free v2 tokens,
   legacy v1 reads, and configured-endpoint/container routing.
 - Support ownership-checked, ETag-conditional deletion for DTS automatic payload cleanup,
   including snapshots and confirmed-absence handling.
-
-### Changes
-
-- fix(worker): fail entity operations on permanent output payload errors ([#410](https://github.com/microsoft/durabletask-js/pull/410))
-- feat: [6/6] document package and validate large payload usage ([#393](https://github.com/microsoft/durabletask-js/pull/393))
-- feat: [5/6] add reserved payload cleanup worker tasks ([#392](https://github.com/microsoft/durabletask-js/pull/392))
-- Refine v2 blob token handling with explicit account access scopes ([#396](https://github.com/microsoft/durabletask-js/pull/396))
-- feat: [3/6] add interoperable Azure Blob payload storage ([#390](https://github.com/microsoft/durabletask-js/pull/390))
