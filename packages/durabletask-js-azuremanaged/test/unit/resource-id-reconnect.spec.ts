@@ -110,7 +110,7 @@ describe.each(workerFactories)("$name audience lifetime", ({ create }) => {
       .workerId("test-worker")
       .silentDisconnectTimeout(0)
       .channelRecreateFailureThreshold(2)
-      .grpcChannelOptions({ "grpc.keepalive_time_ms": 1234 })
+      .grpcChannelOptions({ "grpc.keepalive_time_ms": 1234, "grpc.enable_http_proxy": 0 })
       .build();
     expect(credential.getToken).not.toHaveBeenCalled();
 
