@@ -5,7 +5,8 @@ import * as grpc from "@grpc/grpc-js";
 import { Empty } from "google-protobuf/google/protobuf/empty_pb";
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
-import { ExponentialBackoff, withTimeout } from "../src/utils/backoff.util";
+import { ExponentialBackoff } from "../src/utils/backoff.util";
+import { raceWithTimeout } from "../src/utils/timeout.util";
 import { TaskHubGrpcWorker } from "../src/worker/task-hub-grpc-worker";
 
 function deferred<T = void>() {
@@ -86,7 +87,7 @@ describe("Worker response retries over gRPC", () => {
     });
     worker.addNamedActivity("answer", activity);
     await worker.start();
-    return withTimeout(firstStream.promise, 5000);
+    return raceWithTimeout(firstStream.promise, 5000);
   }
 
   function workItem() {
@@ -115,7 +116,7 @@ describe("Worker response retries over gRPC", () => {
     logger.error.mockImplementation(() => finished.resolve());
     const send = jest.spyOn(worker["_stub"]!, "completeActivityTask");
     stream.write(workItem());
-    await withTimeout(finished.promise, 5000);
+    await raceWithTimeout(finished.promise, 5000);
     await Promise.all(worker["_pendingWorkItems"]);
 
     expect(requests).toHaveLength(2);
@@ -152,7 +153,7 @@ describe("Worker response retries over gRPC", () => {
     let cancel: jest.SpyInstance | undefined;
     try {
       stream.write(workItem());
-      await withTimeout(phase === "metadata" ? metadataStarted.promise : received.promise, 5000);
+      await raceWithTimeout(phase === "metadata" ? metadataStarted.promise : received.promise, 5000);
       if (phase === "RPC") {
         const call = send.mock.results[0].value as grpc.ClientUnaryCall;
         cancel = jest.spyOn(call, "cancel");
@@ -163,9 +164,9 @@ describe("Worker response retries over gRPC", () => {
       metadata.resolve(new grpc.Metadata());
       finishResponse();
     }
-    await withTimeout(Promise.all(worker["_pendingWorkItems"]), 5000);
+    await raceWithTimeout(Promise.all(worker["_pendingWorkItems"]), 5000);
     if (phase === "RPC") {
-      await withTimeout(cancelled.promise, 5000);
+      await raceWithTimeout(cancelled.promise, 5000);
     }
     expect(send).toHaveBeenCalledTimes(phase === "RPC" ? 1 : 0);
     expect(requests).toHaveLength(phase === "RPC" ? 1 : 0);
@@ -220,7 +221,7 @@ describe("Worker response retries over gRPC", () => {
       },
     );
     first.write(workItem());
-    const response = await withTimeout(finished.promise, 5000);
+    const response = await raceWithTimeout(finished.promise, 5000);
     expect(streams).toBe(2);
     expect(completions).toEqual([...Array(sends).fill("answer-token"), "redelivery-token"]);
     expect(abandons).toEqual(Array(sends).fill("answer-token"));
@@ -261,10 +262,10 @@ describe("Worker response retries over gRPC", () => {
       },
     );
     first.write(workItem());
-    await withTimeout(failed.promise, 5000);
-    await withTimeout(Promise.all(worker["_pendingWorkItems"]), 5000);
+    await raceWithTimeout(failed.promise, 5000);
+    await raceWithTimeout(Promise.all(worker["_pendingWorkItems"]), 5000);
     first.write(workItem().setCompletiontoken("unrelated-token"));
-    await withTimeout(finished.promise, 5000);
+    await raceWithTimeout(finished.promise, 5000);
     expect(streams).toBe(1);
     expect(abandons).toEqual(abandon === undefined ? [] : ["answer-token"]);
   });
@@ -287,7 +288,7 @@ describe("Worker response retries over gRPC", () => {
       },
     );
     first.write(workItem());
-    await withTimeout(finished.promise, 5000);
+    await raceWithTimeout(finished.promise, 5000);
     await Promise.all(worker["_pendingWorkItems"]);
     expect(streams).toBe(1);
     expect(abandons).toEqual(["answer-token", "redelivery-token"]);
@@ -305,7 +306,7 @@ describe("Worker response retries over gRPC", () => {
     });
     const send = jest.spyOn(worker["_stub"]!, "completeActivityTask");
     stream.write(workItem());
-    await withTimeout(failed.promise, 5000);
+    await raceWithTimeout(failed.promise, 5000);
     await Promise.all(worker["_pendingWorkItems"]);
 
     expect(send).toHaveBeenCalledTimes(10);

@@ -202,35 +202,3 @@ export class ExponentialBackoff {
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-
-/**
- * Waits for a promise to resolve with a timeout.
- *
- * @param promise The promise to wait for.
- * @param timeoutMs Maximum time to wait in milliseconds.
- * @param timeoutMessage Optional message for the timeout error.
- * @returns The resolved value or rejects with a timeout error.
- */
-export async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  timeoutMessage = "Operation timed out",
-): Promise<T> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
-    throw new RangeError(`timeoutMs must be a finite number >= 0, got ${timeoutMs}`);
-  }
-
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-  });
-
-  try {
-    return await Promise.race([promise, timeoutPromise]);
-  } finally {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
-    }
-  }
-}

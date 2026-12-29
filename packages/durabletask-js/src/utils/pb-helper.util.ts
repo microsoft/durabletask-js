@@ -567,24 +567,6 @@ export function parseJsonField(v?: StringValue | null): any {
   }
 }
 
-// Pre-built reverse map for O(1) orchestration status string lookups
-const orchestrationStatusStrMap = new Map<number, string>();
-for (const [name, value] of Object.entries(pb.OrchestrationStatus)) {
-  if (typeof value === "number" && name.startsWith("ORCHESTRATION_STATUS_")) {
-    orchestrationStatusStrMap.set(value, name.slice("ORCHESTRATION_STATUS_".length));
-  }
-}
-
-/**
- * Get the orchestration status string by the enum value of the status
- *
- * @param status
- * @returns
- */
-export function getOrchestrationStatusStr(status: number): string {
-  return orchestrationStatusStrMap.get(status) ?? "UNKNOWN";
-}
-
 /**
  * Creates a SendEntityMessageAction for signaling an entity (one-way, fire-and-forget).
  *

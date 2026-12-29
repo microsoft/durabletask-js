@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { ExponentialBackoff, sleep, withTimeout, DEFAULT_BACKOFF_OPTIONS } from "../src/utils/backoff.util";
+import { ExponentialBackoff, sleep, DEFAULT_BACKOFF_OPTIONS } from "../src/utils/backoff.util";
 
 describe("ExponentialBackoff", () => {
   describe("constructor", () => {
@@ -212,61 +212,5 @@ describe("sleep", () => {
     const elapsed = Date.now() - start;
     expect(elapsed).toBeGreaterThanOrEqual(40); // Allow some timing variance
     expect(elapsed).toBeLessThan(150);
-  });
-});
-
-describe("withTimeout", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  it("should resolve with value when promise completes before timeout", async () => {
-    const promise = withTimeout(Promise.resolve("success"), 1000);
-    const result = await promise;
-    expect(result).toBe("success");
-  });
-
-  it("should reject with timeout error when promise takes too long", async () => {
-    const slowPromise = new Promise((resolve) => setTimeout(() => resolve("slow"), 500));
-    const promise = withTimeout(slowPromise, 10);
-    jest.advanceTimersByTime(10);
-    await expect(promise).rejects.toThrow("Operation timed out");
-  });
-
-  it("should use custom timeout message", async () => {
-    const slowPromise = new Promise((resolve) => setTimeout(() => resolve("slow"), 500));
-    const promise = withTimeout(slowPromise, 10, "Custom timeout");
-    jest.advanceTimersByTime(10);
-    await expect(promise).rejects.toThrow("Custom timeout");
-  });
-
-  it("should propagate promise rejection", async () => {
-    const failingPromise = Promise.reject(new Error("Promise failed"));
-    await expect(withTimeout(failingPromise, 1000)).rejects.toThrow("Promise failed");
-  });
-
-  it("should reject NaN timeoutMs with RangeError", async () => {
-    await expect(withTimeout(Promise.resolve("ok"), NaN)).rejects.toThrow(RangeError);
-  });
-
-  it("should reject Infinity timeoutMs with RangeError", async () => {
-    await expect(withTimeout(Promise.resolve("ok"), Infinity)).rejects.toThrow(RangeError);
-  });
-
-  it("should reject -Infinity timeoutMs with RangeError", async () => {
-    await expect(withTimeout(Promise.resolve("ok"), -Infinity)).rejects.toThrow(RangeError);
-  });
-
-  it("should reject negative timeoutMs with RangeError", async () => {
-    await expect(withTimeout(Promise.resolve("ok"), -1)).rejects.toThrow(RangeError);
-  });
-
-  it("should accept zero timeoutMs", async () => {
-    // Zero timeout means the timeout fires immediately, but a resolved promise wins the race
-    await expect(withTimeout(Promise.resolve("ok"), 0)).resolves.toBe("ok");
   });
 });

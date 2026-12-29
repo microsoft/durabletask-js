@@ -15,7 +15,7 @@ import { TimeoutError } from "../exception/timeout-error";
 export async function raceWithTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  makeErrorMessage: () => string,
+  makeErrorMessage: () => string = () => "Operation timed out",
 ): Promise<T> {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     throw new RangeError(`timeoutMs must be a finite number >= 0, got ${timeoutMs}`);

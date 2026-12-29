@@ -14,7 +14,7 @@ import {
 import * as pb from "../src/proto/orchestrator_service_pb";
 import * as stubs from "../src/proto/orchestrator_service_grpc_pb";
 import * as ph from "../src/utils/pb-helper.util";
-import { withTimeout } from "../src/utils/backoff.util";
+import { raceWithTimeout } from "../src/utils/timeout.util";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -84,7 +84,7 @@ describe("Version dispatch over local gRPC", () => {
     });
     register(worker);
     await worker.start();
-    return withTimeout(connected.promise, 5000);
+    return raceWithTimeout(connected.promise, 5000);
   }
 
   async function send(
@@ -116,7 +116,7 @@ describe("Version dispatch over local gRPC", () => {
       );
     }
     stream.write(item);
-    return withTimeout(response.promise, 5000);
+    return raceWithTimeout(response.promise, 5000);
   }
 
   function completion(response: Response) {

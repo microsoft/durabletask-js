@@ -22,7 +22,8 @@ import { EntityInstanceId } from "../entities/entity-instance-id";
 import { EntityFactory } from "../entities/task-entity";
 import { StringValue } from "google-protobuf/google/protobuf/wrappers_pb";
 import { Logger, ConsoleLogger } from "../types/logger.type";
-import { ExponentialBackoff, sleep, withTimeout } from "../utils/backoff.util";
+import { ExponentialBackoff, sleep } from "../utils/backoff.util";
+import { raceWithTimeout } from "../utils/timeout.util";
 import { VersioningOptions, VersionMatchStrategy, VersionFailureStrategy } from "./versioning-options";
 import { WorkItemFilters, generateWorkItemFiltersFromRegistry, toGrpcWorkItemFilters } from "./work-item-filters";
 import { compareVersions } from "../utils/versioning.util";
@@ -860,7 +861,11 @@ export class TaskHubGrpcWorker {
     // This avoids race conditions caused by relying on timing alone.
     if (streamClosed) {
       try {
-        await withTimeout(streamClosed, 1000, "Timed out waiting for response stream to close after cancellation");
+        await raceWithTimeout(
+          streamClosed,
+          1000,
+          () => "Timed out waiting for response stream to close after cancellation",
+        );
       } catch {
         // If we time out waiting for the stream to close, proceed with forced cleanup below.
       }
@@ -877,10 +882,11 @@ export class TaskHubGrpcWorker {
     if (this._pendingWorkItems.size > 0) {
       WorkerLogs.shutdownWaiting(this._logger, this._pendingWorkItems.size);
       try {
-        await withTimeout(
+        const timeoutMs = this._shutdownTimeoutMs;
+        await raceWithTimeout(
           Promise.all(this._pendingWorkItems),
-          this._shutdownTimeoutMs,
-          `Shutdown timed out after ${this._shutdownTimeoutMs}ms waiting for pending work items`,
+          timeoutMs,
+          () => `Shutdown timed out after ${timeoutMs}ms waiting for pending work items`,
         );
         WorkerLogs.shutdownCompleted(this._logger);
       } catch (e) {
@@ -1040,22 +1046,6 @@ export class TaskHubGrpcWorker {
     }
 
     return { compatible: true, shouldFail: false };
-  }
-
-  /**
-   * Extracts the orchestration version from the ExecutionStarted event in the request.
-   */
-  private _getOrchestrationVersion(req: pb.OrchestratorRequest): string | undefined {
-    // Look for ExecutionStarted event in both past and new events
-    const allEvents = [...req.getPasteventsList(), ...req.getNeweventsList()];
-
-    for (const event of allEvents) {
-      if (event.hasExecutionstarted()) {
-        return event.getExecutionstarted()?.getVersion()?.getValue();
-      }
-    }
-
-    return undefined;
   }
 
   private _trackPendingWorkItem(
@@ -1266,13 +1256,15 @@ export class TaskHubGrpcWorker {
       }
     }
 
-    // Check version compatibility if versioning is enabled
-    const taskName = [...req.getPasteventsList(), ...req.getNeweventsList()]
-      .find((event) => event.hasExecutionstarted())
-      ?.getExecutionstarted()
-      ?.getName();
+    const pastEvents = req.getPasteventsList();
+    const newEvents = req.getNeweventsList();
+    const isExecutionStarted = (event: pb.HistoryEvent) => event.hasExecutionstarted();
+    const executionStarted = (
+      pastEvents.find(isExecutionStarted) ?? newEvents.find(isExecutionStarted)
+    )?.getExecutionstarted();
+    const taskName = executionStarted?.getName();
     const versionCheckResult = this._checkVersionCompatibility(
-      this._getOrchestrationVersion(req),
+      executionStarted?.getVersion()?.getValue(),
       taskName,
       "orchestrator",
     );
@@ -1324,34 +1316,18 @@ export class TaskHubGrpcWorker {
       }
     }
 
-    // Find the ExecutionStartedEvent from either past or new events for tracing
-    const allProtoEvents = [...req.getPasteventsList(), ...req.getNeweventsList()];
-    let executionStartedProtoEvent: pb.ExecutionStartedEvent | undefined;
-    for (const protoEvent of allProtoEvents) {
-      if (protoEvent.hasExecutionstarted()) {
-        executionStartedProtoEvent = protoEvent.getExecutionstarted()!;
-        break;
-      }
-    }
-
     // Start the orchestration span BEFORE execution so failures are traced
     const orchTraceContext = req.getOrchestrationtracecontext();
-    const tracingResult = executionStartedProtoEvent
-      ? startSpanForOrchestrationExecution(executionStartedProtoEvent, orchTraceContext, instanceId)
+    const tracingResult = executionStarted
+      ? startSpanForOrchestrationExecution(executionStarted, orchTraceContext, instanceId)
       : undefined;
 
     // Emit retroactive spans for tasks/sub-orchestrations that completed/failed and timers
     // that fired. This follows the .NET SDK pattern where these spans are emitted from
     // history events BEFORE the orchestrator executor runs.
-    const orchName = executionStartedProtoEvent?.getName() ?? "";
+    const orchName = taskName ?? "";
     if (tracingResult) {
-      processNewEventsForTracing(
-        tracingResult.span,
-        req.getPasteventsList(),
-        req.getNeweventsList(),
-        instanceId,
-        orchName,
-      );
+      processNewEventsForTracing(tracingResult.span, pastEvents, newEvents, instanceId, orchName);
     }
 
     let res;
@@ -1379,8 +1355,8 @@ export class TaskHubGrpcWorker {
       );
       const result = await executor.execute(
         req.getInstanceid(),
-        req.getPasteventsList(),
-        req.getNeweventsList(),
+        pastEvents,
+        newEvents,
         req.getExecutionid()?.getValue(),
         sourceInstanceId,
       );

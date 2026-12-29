@@ -404,6 +404,9 @@ describe("Worker response retries", () => {
     const stopping = worker.stop();
     await jest.advanceTimersByTimeAsync(1100);
     await stopping;
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Shutdown timed out after 100ms waiting for pending work items. Forcing shutdown.",
+    );
     jest.spyOn(worker, "internalRunWorker").mockResolvedValue();
     await worker.start();
     try {
