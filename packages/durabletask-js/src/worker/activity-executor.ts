@@ -1,7 +1,6 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 
-import { isPromise } from "util/types";
 import { ActivityContext } from "../task/context/activity-context";
 import { Logger, ConsoleLogger } from "../types/logger.type";
 import { ActivityNotRegisteredError } from "./exception/activity-not-registered-error";
@@ -42,11 +41,7 @@ export class ActivityExecutor {
       const activityInput = encodedInput ? JSON.parse(encodedInput) : undefined;
 
       // Execute the activity function
-      let activityOutput = fn(ctx, activityInput);
-
-      if (isPromise(activityOutput)) {
-        activityOutput = await activityOutput;
-      }
+      const activityOutput = await fn(ctx, activityInput);
 
       // Return the output
       const encodedOutput = activityOutput !== undefined ? JSON.stringify(activityOutput) : undefined;
