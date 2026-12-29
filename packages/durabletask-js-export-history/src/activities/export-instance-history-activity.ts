@@ -5,6 +5,7 @@ import { createHash } from "crypto";
 import { gzipSync } from "zlib";
 import { BlobServiceClient } from "@azure/storage-blob";
 import { ActivityContext, HistoryEvent, OrchestrationStatus, TaskHubGrpcClient } from "@microsoft/durabletask-js";
+import { validateExportPath } from "../models/export-destination";
 import { ExportDestination, ExportFormat, ExportFormatKind, ExportHistoryStorageOptions } from "../models";
 import { ExportJobClientValidationError } from "../errors";
 
@@ -129,6 +130,7 @@ export function createExportInstanceHistoryActivity(
     if (!input.format) {
       throw new ExportJobClientValidationError("format is required", "format");
     }
+    validateExportPath(input.destination.prefix, "prefix");
 
     const instanceId = input.instanceId;
 
@@ -208,6 +210,7 @@ async function uploadToBlobStorage(
   format: ExportFormat,
   instanceId: string,
 ): Promise<void> {
+  validateExportPath(blobPath, "blobName");
   const serviceClient = BlobServiceClient.fromConnectionString(connectionString);
   const containerClient = serviceClient.getContainerClient(containerName);
 

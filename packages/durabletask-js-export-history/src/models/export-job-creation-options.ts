@@ -3,7 +3,7 @@
 
 import { randomUUID } from "crypto";
 import { OrchestrationStatus } from "@microsoft/durabletask-js";
-import { ExportDestination } from "./export-destination";
+import { ExportDestination, validateExportPath } from "./export-destination";
 import { ExportFormat, ExportFormatKind, createExportFormat } from "./export-format";
 import { ExportMode } from "./export-mode";
 import { DEFAULT_MAX_INSTANCES_PER_BATCH, DEFAULT_MAX_PARALLEL_EXPORTS } from "./export-job-configuration";
@@ -14,7 +14,8 @@ import { ExportJobClientValidationError } from "../errors";
  */
 export interface ExportJobCreationOptions {
   /**
-   * The unique identifier for the export job.
+   * The unique identifier for the export job, also used in the default blob prefix.
+   * No slash-separated segment may equal `.` or `..`.
    */
   readonly jobId: string;
 
@@ -149,7 +150,7 @@ export function createExportJobCreationOptions(
     throw new ExportJobClientValidationError("MaxParallelExports must be greater than 0.", "maxParallelExports");
   }
 
-  return {
+  const creationOptions: ExportJobCreationOptions = {
     jobId,
     mode,
     completedTimeFrom: options.completedTimeFrom,
@@ -160,4 +161,14 @@ export function createExportJobCreationOptions(
     maxInstancesPerBatch: options.maxInstancesPerBatch ?? DEFAULT_MAX_INSTANCES_PER_BATCH,
     maxParallelExports: validatedMaxParallelExports,
   };
+  validateExportJobDestination(creationOptions);
+  return creationOptions;
+}
+
+export function validateExportJobDestination(options: ExportJobCreationOptions, boundJobId = options.jobId): void {
+  validateExportPath(options.jobId, "jobId");
+  if (boundJobId !== options.jobId) {
+    validateExportPath(boundJobId, "jobId");
+  }
+  validateExportPath(options.destination?.prefix, "prefix");
 }

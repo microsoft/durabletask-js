@@ -12,6 +12,7 @@ import {
   isValidTransition,
   createInitialExportJobState,
 } from "../models";
+import { validateExportJobDestination } from "../models/export-job-creation-options";
 import { ExportJobInvalidTransitionError } from "../errors";
 import {
   EXPORT_JOB_ORCHESTRATOR_NAME,
@@ -72,6 +73,7 @@ export class ExportJob extends TaskEntity<ExportJobState> {
     if (!creationOptions.destination) {
       throw new Error("Destination must be populated before creating an export job.");
     }
+    validateExportJobDestination(creationOptions, this.context?.id.key);
 
     const config: ExportJobConfiguration = {
       mode: creationOptions.mode,
